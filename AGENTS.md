@@ -3,7 +3,10 @@
 **What it is:** an FFGL 2.1 effect for Resolume Arena/Avenue that puts a camera
 tube in front of a clip. C++17 + GLSL 4.10, CMake, universal macOS `.bundle`
 and a Windows `.dll`. MIT, public at `github.com/stoatworks-labs/plumbicon`
-(created 2026-09-23), released at v0.1.0 on 2026-09-23. The user guide is
+(created 2026-09-23), released at v0.1.0 on 2026-09-23; the source is 0.1.1,
+which counts a field per host instant rather than per draw, keeps
+transparency, hands the host its GL state back, and carries six presets in
+Resolume's own menu. The user guide is
 `docs/USER-GUIDE.md` — the only copy anyone edits — rendered to
 `docs/USER-GUIDE.pdf` and to https://stoatworks-labs.com/software/plumbicon/guide/
 by the website's `build_guides.py`. It is registered in the website's
@@ -52,7 +55,11 @@ Two smaller things fall out too, and neither was aimed at:
   asks for.
 - **Two Fields doubles the tail.** The beam visits a line every other field, so
   a line is discharged half as often and holds its residue twice as long. That
-  is one uniform, not a mode.
+  is one uniform, not a mode. It also **roughly doubles the exposure**, for
+  the same reason: a line collects two fields of light between reads, until
+  the capacity caps it. On the test card (`pbtest --out`, 1280×720, 30 fields)
+  a Vidicon's mean 8-bit level goes from about 152 to about 233 at the same
+  Sensitivity, and a Plumbicon's from about 72 to about 99.
 - **And Two Fields twitters on motion, and only on motion.** A moving edge is
   caught at two different positions on alternate lines, because the two sets of
   lines were last read one field apart; a static area has no line structure at
@@ -114,6 +121,86 @@ target, which is a different plugin.
 
 Ordered by how much time they will cost you.
 
+**Resolume draws every instant two or three times, and a field is an
+instant, not a draw.** The preview, the output and the thumbnails each call
+`ProcessOpenGL`, restating the same `SetTime` value for each. Up to 0.1.0 every
+call ran a field, so in exactly the host this is for, lag and comet tails came
+out two to three times too short and burn-in built two to three times too
+fast, while every check in the harness passed, because a harness draws each
+instant once. The fleet's repeat guard is in `ProcessOpenGL`: a draw whose raw
+`SetTime` value is within `kRepeatSeconds` (0.0005) at or after the last
+field's is a repeat, and **re-shows the field rather than running one**. The
+target and held passes are skipped; the optics and the composite run on the
+state already there, and the composite's `FieldIndex` is `fieldIndex - 1`, the
+field on screen, so even the noise is the same bytes. The comparison is on the
+raw value, so a host speaking milliseconds and one speaking seconds are both
+right and no unit is decided. `lastHostTime` does not move on a repeat, so a
+run of them cannot creep into looking like a new instant. Past `kMaxRepeats`
+(8) repeats in a row the clock is taken as stopped, or paused while the picture
+still moves, and every draw runs a field again; a host that never calls
+`SetTime` runs a field every draw; and the first draw after a clear always
+runs one, because there is no field to re-show. `pbtest --repeats` checks all
+three cases and `--repeat N` runs any check that way.
+
+**Every `ffglex::Scoped*` helper resets to 0 on exit; `HostGLState` does the
+restoring.** Interleaved activation and binding scopes are only right for two
+units. The composite binds five, so its scopes unwound in an order that
+unbound unit 0 four times and left this plugin's state, held and halation
+textures on units 1, 2 and 3; the program, the vertex array and the active
+unit came back as 0, and an allocating frame left the clear colour at
+transparent black and the read framebuffer on the draw one. `HostGLState`, in
+`Plumbicon.cpp`, is taken at the top of `InitGL` and `ProcessOpenGL`: it saves
+units 0 to 4, the active unit, the program, the vertex array, the array
+buffer, both framebuffers, the viewport and the clear colour, switches
+blending off (a host that left it on blended each field's charge into a stale
+ping-pong buffer: a corrupted store, not a look), makes unit 0 active so an
+allocation's bind lands on a saved unit, and puts all of it back on the way
+out. Never rely on a `Scoped*` helper to hand the host anything back.
+`pbtest --glstate` checks every item from the harness's side, not by asking
+the guard what it saved.
+
+**The input is premultiplied, and so is everything the target stores.** That
+is right for the store (integrating premultiplied light is what coverage
+means), but three things went wrong around it in 0.1.0: the output carried the
+*current* source alpha, so a tail, a lag or a halation left over a hole in the
+clip came out as colour with no coverage, which the host adds to whatever is
+below; noise and dark current lit every transparent pixel of the layer; and
+`pow()` ran on premultiplied light, bending an antialiased edge differently
+from the interior. Now `targetField()` takes the source's coverage, applies
+the transfer gamma to `light / coverage` and multiplies the coverage back,
+and scales dark current by it; the composite scales the noise by the output's
+coverage; and the output's coverage is `max( source alpha, brightest signal
+channel )`, clamped, blended in by Mix: `source.a + ( coverage − source.a ) ×
+Mix`. At full coverage every one of those is a multiply or divide by exactly
+1.0, so an opaque clip renders exactly as before. `pbtest --alpha`.
+
+**A Field Mode switch keeps the target, and the first Two Fields field is a
+special case twice over.** Entering Two Fields used to clear the state along
+with the new held pair, so a burn built over minutes vanished, and the lines
+the first field did not visit showed black. Now only a resize clears the
+target. When Two Fields is selected on a kept target, `SeedHeld()` runs the
+held pass at a parity of −1 (every line) into `held[ current ]`, so the
+unvisited lines show what the last Frame field showed. And the first Two
+Fields field after a Frame one undoes a beam pass that read every line, so its
+`PrevParity` is −1 too (`lastFieldTwoFields` says which). `pbtest --fieldmode`.
+The way back is the one place the model is not literal, on purpose: the first
+Frame field after Two Fields also undoes at −1, so the lines the last Two
+Fields field did not read lose a field of charge nobody saw. Strictly they
+would keep it and show twice as bright for one field, a one-field line pair
+on every switch; the even picture is the intended one, and `--fieldmode`'s
+"back to Frame" row pins it. Don't "fix" it to `lastFieldTwoFields` alone.
+
+**The constructor has to take microseconds.** Arena 7.29 deinitialises one
+instance on another thread while it builds the next, and the SDK's prototype
+can be deleted mid `instantiateGL` if construction is slow. 0.1.0 opened the
+log from the constructor, and the folder was made by
+`std::system( "mkdir -p '...'" )`: a shell spawned inside the host, 3 to 8 ms,
+and a single quote in `$HOME` broke the command so nothing was ever logged.
+`diag::init()` now runs at the top of `InitGL` and makes the folder with
+`mkdir(2)`. `pbtest --construct` times twenty constructions and checks that no
+folder appears; it relies on `diag::init()` running once per process, which is
+why it is its own invocation like every other check.
+
 **The beam current is also the CEILING on the signal, and forgetting that makes
 lag into a brightness control.** `min( charge, beam )` means that turning the
 beam down to get a longer tail also clips peak white to whatever the beam is —
@@ -166,15 +253,16 @@ framebuffer binding and only that (SDK `b1afaf9`,
 pass after it, and the composite — which draws to the host's framebuffer and so
 has no buffer of its own to size itself from — inherits whatever the last pass
 left. Here that would be the quarter-size bloom buffer, and the effect would
-render into the bottom-left quarter of the frame. `ProcessOpenGL` captures the
-host viewport up front and restores it before the composite.
+render into the bottom-left quarter of the frame. `HostGLState` captures the
+host viewport up front, the composite draws into it, and it is put back on the
+way out.
 
 **Every `ffglex::Scoped*` binding clears to 0 on scope exit — it does not
 restore.** `FFGLFBO::Initialise` sizes its new colour texture under one of
 those, so *allocating a buffer silently unbinds your input texture from the
 active unit*. The symptom is the dangerous part: correct on every frame except
 the one that allocates. Every `Ensure()` happens before anything binds a
-texture.
+texture, and `HostGLState` (above) puts back what the host had.
 
 **`ffglex::FFGLFBO::Release()` leaks the colour texture.** It deletes the
 framebuffer and the depth renderbuffer, then tests `depthBufferID` a second
@@ -244,13 +332,20 @@ audit below found in `--burn`, where the original tolerance at n = 1 was
                             plus VideoGain.
     source/Tubes.h          the four tube types, as an OVERRIDE table.
     source/PassBuffer.*     FFGLFBO with the leak fixed, three sampling modes.
-    source/Plumbicon.*      the plugin: parameters, buffers, the frame.
+    source/Plumbicon.*      the plugin: parameters, buffers, the frame, the
+                            repeat guard and HostGLState.
     source/Diag.*           a log file, for the shader that will not compile.
+    source/ArenaPresets.*   writes the presets into Resolume's folder
+                            (vendored; see "Arena-native presets").
+    cmake/ArenaPresets.cmake  compiles presets/arena/**.xml in (vendored).
+    presets/                arena.json (the source), arena-schema.json
+                            (harvested from Arena), arena/**.xml (built).
     tools/pbtest/           the offline harness.
     tools/sweep.py          no control is silently dead.
     tools/verify.sh         all of it, plus what the release job would check.
 
-The frame, in order:
+The frame, in order. On a repeat draw (the same host instant again) steps 1
+and 2 are skipped and the rest run on the state already there.
 
 1. **target** — picture size, RGBA32F, ping-ponged against itself. `rgb` is the
    charge the target holds after this field's light and before the beam reads
@@ -288,8 +383,8 @@ compared against.
 What is done instead: the harness drives the **real plugin class** through the
 real shader text, and predicts what should come out from the **same physical
 constants the plugin uploads**, read out of `Controls.h` rather than typed in
-again. `tools/verify.sh` is the gate on a machine with a GPU; CI is the same
-five checks on the runner's software renderer.
+again. `tools/verify.sh` is the gate on a machine with a GPU, with all ten
+checks; CI runs the five physics checks on the runner's software renderer.
 
 ---
 
@@ -331,10 +426,24 @@ they disagree.** Cheap, and the only way to find out.
 | 13 | `--burn` | burn at field *n* follows `D + (b₀ − D)(1 − pole)ⁿ` | `4 × n × FLT_EPSILON + 2 × kPowBound` | *n* fields of subtract–multiply–add, at most ~2 ULP each, times a safety factor of 2 — **plus** the pow term, which the audit added. Measured worst: **2e-7** against 2.1e-4 |
 | 14 | `--burn` | the video gain and the sensitivity are exactly 1 | exact | the prediction is `output = 1 − burn`, which is only true at unity gain. Asserted so that a moved range in `Controls.cpp` cannot turn this into a measurement of the gain |
 | 15 | `--passthrough` | output equals input | **8e-6 absolute**, `kPowBound` | derived from GLSL 4.10 §8.2, NOT from an observation: `pow` is inherited from `exp2`, `log2` and a multiply, 3 ULP each; for light as low as 1/256 `log2` returns −8 where 3 ULP is 2.9e-6 absolute, which through `exp2` is ~2.0e-6 relative. Bound ≈ 2.4e-6; the tolerance is a little over three times it. Measured worst: **5.96e-8** |
-| 16 | `--passthrough` | alpha is unchanged | **zero, bitwise** | alpha is a straight copy of a float32 texel through a float32 render target. No arithmetic touches it |
+| 16 | `--passthrough` | alpha is unchanged | **zero, bitwise** | the gradient is opaque. The output alpha is `source.a + ( coverage − source.a ) × Mix`, and at full coverage `coverage` clamps to 1.0, so the term added is `0 × Mix`, exactly zero |
 | 17 | `--passthrough` | the null settings are exactly their null values | exact | `sensitivity == 1.0f`, `gamma == 1.0f`, `dark == 0.0f`, `leak == 0.0f`, `gain == 1.0f`. Four ranges in `Controls.cpp` are chosen so a slider position lands on these **exactly in binary** — that is why the gamma range is 0.5..1.5 rather than the more natural 0.45..1.4 |
-| 18 | `sweep.py` | every control changes the picture somewhere | digest inequality | not a numeric tolerance. A driver difference cannot make a control dead |
-| 19 | `--bench` | — | none | not pass/fail. There is no threshold worth asserting on somebody else's GPU |
+| 18 | `--repeats` | 90 instants of the moving card, drawn once, twice and three times, are the same picture, for four settings that between them run every pass (defaults; Vidicon in Two Fields; Image Orthicon; a fast burn) | **zero, bitwise**, every instant | a repeat re-shows the field: the same passes on the same state with the same uniforms, `FieldIndex` included, so there is no arithmetic between the pictures to allow for |
+| 19 | `--repeats` | a stopped clock: after one white draw, black draws at the same time show white for exactly `kMaxRepeats` (8) draws, then black | exact pattern | integer counting. The harness's `kMaxRepeats` is `Plumbicon.cpp`'s, restated |
+| 20 | `--repeats` | a host that never calls `SetTime` runs a field every draw | exact | white then black is read back as white then black |
+| 21 | `--repeats` | a highlight switched off stays lit for the same number of instants drawn once and drawn three times | integer | the `--lag` settings, counted in instants. Measured: 5 and 5 |
+| 22 | `--construct` | the slowest of twenty constructions is under 1 ms | 1 ms | not fitted: filling a parameter table takes tens of microseconds and spawning any process takes milliseconds, so the line has two orders of magnitude either side. Measured: 15 µs slowest, 2.5 µs mean |
+| 23 | `--construct` | the constructor creates no log folder, and `InitGL` writes the log into a folder named `it's a log` | exact | `PLUMBICON_LOG_DIR` points into a temporary directory, removed afterwards |
+| 24 | `--glstate` | every piece of host state comes back after the first frame, steady frames, a switch into Two Fields and back, under a quiet host and a busy one | exact | the harness reads the state itself (blend enable, function and equation, eight texture units, the active unit, program, vertex array, array buffer, both framebuffers, viewport, clear colour, pixel alignments): more than the guard saves, so a pass also says none of the rest was touched |
+| 25 | `--glstate` | a busy host's picture (blending on, odd bindings) is the quiet host's | **zero, bitwise**, 7 frames | the same passes on the same inputs; blending is off for the duration |
+| 26 | `--alpha` | after a white patch crosses a transparent field with noise, halation and dark current on, every partly covered pixel is valid premultiplied, rgb ≤ alpha | half the noise's peak-to-peak × alpha, + 1e-6 | the noise is premultiplied by the coverage and then added, so it can carry a pixel at most half its peak-to-peak past its coverage: the same excess an opaque pixel has above 1.0. Fully covered pixels are left out. Measured worst excess 0.053 against 0.075 |
+| 27 | `--alpha` | the tail behind the patch has coverage where the source has none | at least 0.5 | a lag tail is a full-amplitude signal. Measured: 1.000 |
+| 28 | `--alpha` | a transparent area the patch never came near is (0,0,0,0) with noise and dark current on | exact | zero light times everything |
+| 29 | `--alpha` | an alpha ramp of one colour comes out `alpha × pow( colour, gamma )` at gamma 1.5 and 0.65, with the beam above capacity so the output is the transfer alone | `kPowBound`; alpha bitwise | the GLSL spec's accuracy for `pow`, as row 15. Measured: 1.03e-7 and 8.6e-8 |
+| 30 | `--fieldmode` | after 400 fields of white at the fastest burn, the first Two Fields field reads `1 − burn( 400 )` on the line the beam visits and `1 − burn( 399 )` on the other; back in Frame both read `1 − burn( 401 )` | `--burn`'s for the field count, 2.1e-4 | a cleared target misses by the whole burn, about 0.86. Either row may be either parity, as in `--lag`. Measured: 2.5e-7 |
+| 31 | x3 (`verify.sh`) | `--lag`, `--comet` and `--burn` pass at `--repeat 3`, and three settings rendered for 45 instants once and three times are the same PNG | those checks' own; the PNGs byte for byte | the closed forms are per instant, and a repeat is not an instant |
+| 32 | `sweep.py` | every control changes the picture somewhere | digest inequality | not a numeric tolerance. A driver difference cannot make a control dead |
+| 33 | `--bench` | — | none | not pass/fail. There is no threshold worth asserting on somebody else's GPU |
 
 ### What the audit actually found
 
@@ -376,6 +485,15 @@ harness falls back to Apple's software renderer there, and it evaluates `mix` as
 checks after it never run. The model was right; the check assumed an
 implementation of `mix` the specification does not promise. Tolerance now
 derived from that; CI now runs all five checks as a gate.
+
+**And what the 0.1.1 round found, none of it a tolerance.** Rows 1 to 17
+passed against 0.1.0 while, in Resolume, the lag ran two to three times too
+fast, the host's GL state was left changed, tails over transparency glowed
+through the hole, a Field Mode switch wiped the burn, and the constructor
+spawned a shell. The closed forms were right; what they assumed was a host
+that draws each instant once, owns no GL state worth keeping, sends opaque
+pictures and never switches mode mid-take. Rows 18 to 31 are those assumptions
+made into checks, and the new checks fail against 0.1.0's code.
 
 ---
 
@@ -428,10 +546,34 @@ renderer, GL `4.1 Metal - 90.5`):**
   Re-run 2026-09-23 after registration: **24** parameters (the About block
   now has five entries — About text, User guide, Project page, Source on
   GitHub, Support the work), still six groups, 120 frames, PASS.
+- **0.1.1 loads in Arena on macOS, and its presets work.** Arena 7.29 on this
+  machine, a local build, driven through Arena's REST API: all six presets in
+  Resolume's own menu are listed and recall exactly. They were drawn on a
+  still test card (a source on its own), so this shows nothing about tails or
+  burn on moving video in Resolume; that is still the harness's to show.
+- **A repeat draw is the same picture.** Drawn twice and three times, 0 of 90
+  instants differ from drawn once, bitwise, for all four settings; a stopped
+  clock re-shows the field for exactly 8 draws and then runs fields; a
+  highlight switched off stays lit 5 instants drawn once and 5 drawn three
+  times. `verify.sh` runs lag, comet and burn again at `--repeat 3`.
+- **The host gets its GL state back.** Every item, after every kind of frame,
+  under a quiet and a busy host; the busy host's picture is the quiet one's in
+  7 of 7 frames, bitwise.
+- **Transparency is kept.** No partly covered pixel exceeds its coverage beyond
+  the noise's allowance (worst 0.053 against 0.075); a tail over a hole has
+  coverage 1.000; a hole the clip never lit is exactly (0,0,0,0) with noise and
+  dark current on; an alpha ramp keeps its colour through gamma 1.5 and 0.65 to
+  about 1e-7.
+- **A Field Mode switch keeps the burn.** After 400 fields of burn, both lines
+  of the first Two Fields field, and both after the switch back, match the
+  closed form to 2.5e-7 against 2.1e-4.
+- **The constructor takes microseconds.** 15 µs for the slowest of twenty, 2.5
+  µs mean, and no folder made; the log is written through a path with an
+  apostrophe in it.
 - **CI has run on GitHub.** `ci.yml` on the macOS runner, which has no GPU:
   the harness falls back to Apple's software renderer, and the five physics
   checks passed there as a gate once the `--capacity` tolerance was fixed
-  (below). The Windows x64 DLL has been compiled with MSVC by `release.yml`.
+  (above). The five host checks are not in CI; `verify.sh` runs them. The Windows x64 DLL has been compiled with MSVC by `release.yml`.
 - **The build is universal and exports `plugMain`** — `lipo` reports
   `x86_64 arm64`, `nm -gU` finds `_plugMain`, the plist names a binary that is
   really there with the right identifier, and the ad-hoc codesign the release
@@ -449,16 +591,23 @@ renderer, GL `4.1 Metal - 90.5`):**
   small ones should be. **The memory is the headline, not the time.** A quarter
   of a gigabyte of RGBA32F at 4K is a real cost and Two Fields doubles it; an
   operator stacking this on four layers at 4K will notice. 32F is not caution —
-  see `Plumbicon.h` for why 16F cannot hold the burn accumulator.
+  see `Plumbicon.h` for why 16F cannot hold the burn accumulator. Those are
+  one draw per instant. A repeat skips the target and held passes, so the
+  three draws Resolume makes of one 1080p instant cost about 1.5 ms together,
+  where in 0.1.0 they ran three full fields.
 
 **Assumed, or not yet done:**
 
-- **Never loaded into Resolume on macOS.** On Windows, a CI build passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status). Everything here was
-  compiled, rendered and measured offline against the real plugin class in a
-  headless CGL context, plus one load through `oxbow`. How the parameters
+- **In Resolume on macOS, only the presets have been checked.** Arena 7.29
+  loaded a local build of 0.1.1 and recalled its six presets through the REST
+  API, on a still test card. Tails and burn on moving video, and the repeat
+  guard against Resolume's own draws, have not been watched there; the
+  physics was compiled, rendered and measured offline against the real plugin
+  class in a headless CGL context, plus one load through `oxbow`. On Windows,
+  WINDOWS_PENDING A CI build of v0.1.0 passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status). How the parameters
   *present* — whether six groups and nineteen controls read sensibly in the
   inspector, whether an operator finds `Type` before they find `Sensitivity` —
-  is untested. Nothing has driven the host.
+  is still unjudged.
 - **The universal build has never run on an Intel Mac.** `lipo` says the
   slice is there; nothing has executed it.
 - **The tube-type values are judged, not measured.** Nothing in `Tubes.h` came
@@ -480,29 +629,36 @@ renderer, GL `4.1 Metal - 90.5`):**
 - **Field Mode models the scan cadence and not an interlaced signal.** The
   output is progressive. Line repeat, twitter, dot crawl and everything else
   about interlace *on a display* is old-cathode's, deliberately.
-- **The plugin advances one field per `ProcessOpenGL` call.** A host that
-  renders the same composition frame twice — two outputs, a preview plus a
-  record — advances the target twice, and nothing in FFGL lets a plugin with
-  memory know that happened. afterglow has the same property and says so too.
-  The look also depends on the composition's frame rate, because a field is a
-  rendered frame. A real camera does exactly that; it is still worth knowing.
-- **`SetTime` is accepted and inert**, and the harness drives it anyway,
-  because a host does and the plugin should be exercised the way a host does.
+- **The plugin advances one field per host instant**, and tells an instant
+  from a repeat only by `SetTime`. A draw at the same raw time as the last
+  field re-shows it, which is what Resolume needs (see the traps). What is
+  left: a host that never calls `SetTime` advances a field every draw, as
+  0.1.0 did for every host; more than eight draws in a row at one time count
+  as a stopped clock and run fields; and a host whose genuine instants are
+  less than 0.0005 apart in its own units would have them taken as repeats.
+  The look also depends on the composition's frame rate, because a field is
+  an instant of the composition. A real camera does exactly that; it is still
+  worth knowing.
+- **`SetTime` is read for one thing**, telling a repeat from a new instant, and
+  the charge model never sees it. The harness drives it at 60 per second, and
+  has a frozen-clock mode and a no-`SetTime` mode for the two cases above.
 - **No OpenFX port**, not required for 0.1.0. The browser demo followed the
   release on 2026-09-24, and the float question above had a short answer:
   `EXT_color_buffer_float` is the only extension it needs. See "The browser
   demo" at the end of this file.
-- **No factory presets** beyond `Type`. The fleet's copy-based preset mechanism
-  carries a host-echo trap (reported against vertigo as its issue #2) that
-  deserves its own pass rather than being copied in at the end of a build; the
-  override pattern here has none of that surface, at the cost of eight controls
-  being inert while a type is selected.
+- **No in-plugin preset control** beyond `Type`. The fleet's copy-based preset
+  mechanism carries a host-echo trap (reported against vertigo as its issue
+  #2); the override pattern here has none of that surface, at the cost of
+  eight controls being inert while a type is selected. Named looks live in
+  Resolume's own preset menu instead (see "Arena-native presets"), where
+  Resolume applies them itself.
 - **CI runs the physics on a software renderer, not a GPU.** The workflow
   builds, lists the parameters, compiles every shader through glslc, and runs
-  all five numeric checks on the runner's Apple software renderer as a gate.
+  the five physics checks on the runner's Apple software renderer as a gate.
   That proves the tolerances hold on a second rasteriser; it proves nothing
   about speed, and `tools/verify.sh` on a machine with a GPU is still the full
-  gate (sweep, bench, universal build, oxbow).
+  gate (the five host checks, the x3 pass, sweep, bench, universal build,
+  oxbow, the Arena presets).
 
 ---
 
@@ -514,7 +670,9 @@ The brief said to decide and move on, so:
 data sheet, a 50 Hz and a 60 Hz tube with the same third-field lag behave
 identically per field, and counting fields is what makes every check in the
 harness exact arithmetic with no clock to calibrate. The cost — the look
-depends on the project frame rate — is real and is what a camera does.
+depends on the project frame rate — is real and is what a camera does. A field
+is a host *instant*, not a call (0.1.1): the clock is read only to tell one
+from a repeat, so its unit never has to be worked out.
 
 **Burn is a scalar in the state buffer's alpha, not a per-channel accumulator.**
 A three-tube camera burns per channel, so a burnt-in red logo should leave a
@@ -553,6 +711,58 @@ contains a gain. The spec's control list is Monochrome, Noise, Mix, and the
 gain is not a knob — it is the line-up, and exposing it would let an operator
 put the chain somewhere no camera is ever set.
 
+## Arena-native presets (0.1.1)
+
+Six presets in Resolume's own preset menu (the dropdown at the top of the
+effect's panel), written by the plugin itself the first time Arena or Avenue
+loads it, into `Documents/Resolume Arena/Presets/Video Effects/SW Plumbicon/`
+(Avenue's under its own folder name): Studio Plumbicon, Stage Lights, Saticon
+News, Vidicon Smear, Orthicon 1950s and Burnt-in CCTV. The machinery is the
+fleet kit in `stoatworks-backend/resolume-presets/` (its README is the
+reference); this repo carries vendored copies and data:
+
+```
+presets/arena.json            what the presets are (names + values, by control name)
+presets/arena-schema.json     what Arena calls each control, harvested from Arena (arena_presets.py harvest)
+presets/arena/**.xml          built by arena_presets.py build, committed, compiled in
+cmake/ArenaPresets.cmake      turns the XML into a C++ array (vendored)
+source/ArenaPresets.{h,cpp}   writes them out with a ledger (vendored)
+```
+
+- **Vendored means vendored.** Fix `ArenaPresets.*` or the CMake module in the
+  backend and re-run its `sync.sh`; never edit the copies here.
+- **`installBundled()` is the last thing the constructor does**, not `InitGL`,
+  so the files are on disk before Arena reads that folder on its first launch.
+  It runs once per process (`std::call_once`), and outside Arena and Avenue it
+  returns before writing or logging anything, so `pbtest --construct` still
+  sees a constructor that touches no disk. Inside Resolume its log callback
+  (`presetLog`) calls `diag::init()` first, so its one summary line opens the
+  log before `InitGL` would. Once the ledger says this set is installed it is
+  skipped silently.
+- **The ledger** (`~/Library/Application Support/Stoatworks/arena-presets/PB01-<edition>.txt`,
+  `%APPDATA%\Stoatworks\arena-presets\` on Windows) is what lets it replace
+  only a file it wrote and nobody has changed since: an edited preset keeps
+  the edit, a deleted one stays deleted, and deleting the whole `SW Plumbicon`
+  folder brings them all back. `STOATWORKS_ARENA_PRESETS=off` stops it writing
+  anything.
+- **`keep: ["Opacity", "Mix"]`**: no preset stores them.
+- **The five presets that pick a tube set the eight `Type`-pinned controls to
+  that tube's own row** of `Tubes.h`, not just `Type`, so switching to Custom
+  after recalling one changes nothing, as with the defaults. Burnt-in CCTV is
+  `Type = Custom`, Two Fields.
+- **Burn lasts across a preset change.** A preset is a set of parameter
+  values; only a resize clears the target.
+
+To change a preset: edit `presets/arena.json`, run `arena_presets.py build .`
+from the worktree, commit the regenerated XML, and rebuild. Each XML is a
+`CMAKE_CONFIGURE_DEPENDS`, so the next build reconfigures and compiles the new
+bytes in. `tools/verify.sh`'s "Arena presets" step runs `build . --check` and
+fails if the XML is stale; it skips, saying so, when the kit is not at
+`~/Projects/infrastructure/stoatworks-backend/resolume-presets/` (override
+with `ARENA_PRESETS_KIT`). Against a running Arena, `arena_presets.py check`
+confirms every preset is listed and that adding each one gives the values
+asked for.
+
 ## Notes
 
 Cross-cutting fleet knowledge lives in
@@ -587,6 +797,13 @@ it, slice the `Controls.cpp, ported` block out of `plugin.js` into a `new
 Function` under node and print the same table from a one-file C++ program built
 against `source/Controls.cpp`.
 
+The 0.1.1 changes reached the page in both halves. The alpha handling is in the
+shared shader text, so the checker holds it. The Field Mode handling
+(`lastFieldTwoFields`, the undone parity of −1 on the first Two Fields field,
+and the `SeedHeld()` pass) and "the first draw after a clear runs a field" are
+part of the port: written by hand, and not cross-checked the way the
+2026-09-24 conversions were.
+
 ### The float targets, which were the open question
 
 WebGL2 renders into RGBA32F and RGBA16F only through `EXT_color_buffer_float`,
@@ -602,7 +819,8 @@ stop being exact, a plausible wrong picture rather than an obvious one.
 ### The decisions, and why
 
 - **A field is one frame of the page, and only a frame the clock advanced.**
-  The plugin advances a field per `ProcessOpenGL`; the page advances one per
+  The plugin advances a field per host instant and re-shows it on a repeat
+  draw; the page does the same with its own clock, advancing one per
   `frameIndex` change, so moving a slider while paused re-reads the target
   instead of charging it again. The cost, stated on the page: tails are as long
   in seconds as the visitor's refresh rate makes them.
@@ -617,7 +835,9 @@ stop being exact, a plausible wrong picture rather than an obvious one.
 - **A status line under the canvas** prints the field count, the tail length
   (`capacity / beam`) and the level at which the target blocks up, from the same
   ported conversions. It is arithmetic on uniforms, not a measurement.
-- **No presets.** `Type` is the plugin's own preset mechanism and it is there.
+- **No presets beyond `Type`.** `Type` is the plugin's own preset mechanism and
+  it is there; the six Arena-native presets belong to Resolume's menu, which
+  the page does not have.
 - **The default clip is Lights on black**, because a comet tail is a highlight
   that moved, and on a full-contrast frame everything smears at once.
 - **The About block is absent**; its links are in the page header. There is no

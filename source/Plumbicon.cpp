@@ -713,7 +713,9 @@ FFResult Plumbicon::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		//The field's parity, and the parity of the beam pass this field
 		//undoes. In Frame mode both are -1, which the shader reads as "every
 		//line"; so is the undone pass on the first Two Fields field after a
-		//Frame one, because that field's beam read every line.
+		//Frame one, because that field's beam read every line. The first Frame
+		//field after Two Fields is -1 too, on purpose: see AGENTS.md (the switch
+		//back shows one even picture, not a one-field line pair).
 		const int fieldParity = twoFields ? static_cast< int >( fieldIndex & 1u ) : -1;
 		const int prevParity  = twoFields && lastFieldTwoFields
 		                            ? static_cast< int >( ( fieldIndex + 1u ) & 1u )

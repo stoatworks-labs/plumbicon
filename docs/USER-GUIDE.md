@@ -15,16 +15,18 @@ than captured from Resolume. The tail behind the disc, the blue trailing edge on
 white plate with no detail in it and the faint rectangle etched around it are one store of
 charge, seen from four angles.*
 
-> **Before you rely on this:** it's out at **v0.1.0**, and still early days. The model is
+> **Before you rely on this:** it's at **v0.1.1**, and still early days. The model is
 > measured rather than asserted, by a harness that drives the real plugin class. A saturated
 > highlight switched off reads full for four fields, 0.277 on the fifth against 0.2769813
 > predicted, then exactly zero. A 64 px highlight moving 4 px a field leaves a 16 px tail against
 > 16 predicted. Patches ten and a hundred times past capacity come out bit-for-bit identical,
 > and the burn tracks its closed form to 2e-7 over 700 fields. All 19 controls measurably change
 > the picture.
-> It's **never been loaded into Resolume on macOS**: the one host it's run in there is the
-> fleet's own test host, `oxbow`, for 120 frames.
-> On Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with
+> On macOS, v0.1.1 has been loaded into Resolume Arena 7.29 and its six presets listed and
+> recalled there, but on a still picture: **its tails and burn on moving video haven't been
+> checked in Resolume yet.** The harness checks those, drawing every frame three times as
+> Resolume does.
+> On Windows, WINDOWS_PENDING A build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with
 > every control matching what the plugin declares. That's on software rendering, so it says
 > nothing about a GPU. Two controls that only act on motion and over many fields, Recovery and
 > Burn Rate, couldn't be shown moving there on a still picture.
@@ -98,15 +100,53 @@ They're independent, which is why both controls exist.
 
 ---
 
+## Presets
+
+There are two sets, and they're different things.
+
+- **The Type control** picks a tube: the same model with that tube's constants. It's covered
+  under the Tube group below.
+- **Resolume's own preset menu** for the effect, the dropdown at the top of its panel, carries
+  six complete looks:
+
+| Preset | What it is |
+| --- | --- |
+| **Studio Plumbicon** | A clean colour studio camera. |
+| **Stage Lights** | An over-exposed 1980s concert look, with comet tails on the lights. |
+| **Saticon News** | A 1980s news camera, slightly lifted, with tails up to about five fields. |
+| **Vidicon Smear** | Milky and smeary, with tails of about nine fields and heavy burn. |
+| **Orthicon 1950s** | Black and white, with the image orthicon's dark halo round bright edges. |
+| **Burnt-in CCTV** | Grey, noisy and interlaced. It burns in over about five seconds and takes about two minutes to clear. |
+
+Plumbicon writes these into `Documents/Resolume Arena/Presets/Video Effects/SW Plumbicon/` the
+first time Resolume loads it, before Resolume reads that folder, so they're there on the first
+launch with no installer.
+
+They're ordinary Resolume presets. Plumbicon only ever replaces one it wrote and you haven't
+touched: edit one and your version stays, delete one and it stays gone. Delete the whole
+`SW Plumbicon` folder to get them all back. To stop Plumbicon writing anything there, set the
+environment variable `STOATWORKS_ARENA_PRESETS=off`.
+
+The presets leave Mix and Arena's own Opacity alone. The five that pick a tube also set the
+eight controls that tube pins to the tube's own values, so switching to Custom afterwards
+changes nothing. **Burn-in lasts across a change of preset**: a preset only sets controls, and
+only a change of composition size clears the target.
+
+---
+
 ## Time is counted in fields
 
-A field here is **one rendered frame**. Lag is quoted per field on every tube data sheet, so the
-model counts fields and never reads a clock. The upshot is that the look depends on your
-composition's frame rate: a 30 fps composition holds a tail for twice as long in seconds as a
-60 fps one. A real camera does the same.
+A field here is **one frame of the composition**. Lag is quoted per field on every tube data
+sheet, so the model counts fields and never reads a clock. The upshot is that the look depends
+on your composition's frame rate: a 30 fps composition holds a tail for twice as long in
+seconds as a 60 fps one. A real camera does the same.
 
-A host that renders the same composition frame twice (a preview and a record, say) advances
-the target twice. Nothing in FFGL tells a plugin with memory that it happened.
+Resolume draws each frame two or three times, for the preview, the output and the thumbnails.
+Plumbicon runs a field on the first of those and shows the same field again on the others, so
+the tails and the burn are the length they say. (Up to v0.1.0 every draw ran a field, and in
+Resolume tails came out two to three times too short and burn built two to three times too
+fast.) It tells a repeat from a new frame by Resolume's clock; if the clock stops but the
+picture keeps being drawn, it carries on a field a draw after eight repeats.
 
 ---
 
@@ -178,7 +218,13 @@ softens the end of every tail. Always live.
 - **Two Fields**: the beam visits alternate lines on alternate fields, so each line is read half
   as often and **the tail doubles**. It also **twitters on motion, and only on motion**: a moving
   edge is caught at two positions on alternate lines, because those lines were last read a field
-  apart, while a static area shows no line structure at all.
+  apart, while a static area shows no line structure at all. And the picture gets **brighter,
+  up to about twice as bright**, for the same reason: each line collects two fields of light
+  between reads. The target's capacity caps it, so the highlights block up sooner. On the
+  repo's test card a Vidicon goes from a mean level of about 152 to about 233 (of 255) at the
+  same Sensitivity. Pull Sensitivity down if you want the Frame picture's level back.
+
+Switching Field Mode keeps whatever the target holds, burn included.
 
 Two Fields models the scan cadence, not an interlaced signal: the output is still progressive.
 It also **doubles the video memory** the effect uses (see Performance).
@@ -250,8 +296,13 @@ shows in the shadows: there's less picture under it there. It changes every fiel
 
 **Mix**: the processed picture against the untouched clip. Zero is the clip as it arrived. The
 target keeps charging and burning underneath whatever Mix says, so bringing Mix back up shows
-what the tube has been storing all along, burn included. Alpha always passes straight through
-from the clip.
+what the tube has been storing all along, burn included.
+
+**Transparency.** On an opaque clip, alpha passes straight through. Where the clip is partly or
+fully transparent, what the tube adds of its own (dark current, noise) is scaled to the clip's
+coverage, so a transparent area the clip never lit stays transparent. A tail or halation that crosses a
+transparent area brings its own coverage with it, so it shows over the layers below rather than
+glowing through them. Mix blends that coverage in along with the picture.
 
 There's no gain control. The plugin does contain a gain (it's how the picture is lined up so
 the beam's maximum reads as white), but that's the camera's line-up, not a knob.
@@ -292,7 +343,9 @@ Measured by the offline harness on an M4 Max, at the default controls:
 
 **The memory is the headline, not the time.** The target is two picture-sized 32-bit float
 buffers (the burn store moves in steps too small for anything less), and **Two Fields doubles
-it**. Stack this on four 4K layers and you'll notice. Nothing was timed inside Resolume, and
+it**. Stack this on four 4K layers and you'll notice. Those times are one draw of a frame.
+Resolume draws each frame two or three times, and the repeats skip the target, so three draws
+of one 1080p frame cost about 1.5 ms in the harness. Nothing was timed inside Resolume, and
 nothing was timed on Windows.
 
 ---
@@ -319,21 +372,23 @@ macOS    ~/Library/Logs/plumbicon/plumbicon.YYYY-MM-DD.log
 Windows  %LOCALAPPDATA%\plumbicon\logs\plumbicon.YYYY-MM-DD.log
 ```
 
-It records the GL vendor and version at load, and which shader failed if one did.
+It records the GL vendor and version when the effect first starts drawing, and which shader
+failed if one did.
 
 ---
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS**, and nothing has driven the controls in a host. How
-  the six groups read in the inspector is untested.
+- **Only the presets have been checked in Resolume on macOS**, on a still picture. Tails and
+  burn on moving video in Resolume haven't been, and how the six groups read in the inspector
+  is untested.
 - **The tube constants are judged, not measured.** Nothing came off a data sheet.
 - **Burn is far faster than a real tube's**, so it can be seen in a take, and it is a single
   brightness-driven store rather than one per colour.
 - **The halation is two Gaussians**, chosen as a look, not a measured scattering profile. The
   Halo is drawn, not modelled.
 - **Field Mode is the scan cadence, not interlace.** The output is progressive.
-- **No presets** beyond Type, and no OpenFX version.
+- **No OpenFX version.**
 - **There's a browser demo** at [plumbicon-demo.stoatworks-labs.com](https://plumbicon-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin: the shaders run in WebGL2 and any CPU
   half is rewritten in JavaScript. The page lists what it doesn't reproduce.
