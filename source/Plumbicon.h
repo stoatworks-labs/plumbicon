@@ -39,9 +39,11 @@
 	competitor: put this before it and you have the whole chain, camera then
 	monitor.
 
-	**Time is measured in fields**, one per `ProcessOpenGL` call, and the
-	charge model never reads a clock. See `Controls.h` for why, and for the
-	two costs.
+	**Time is measured in fields**, one per host INSTANT, and the charge model
+	never reads a clock. The host's clock is read for one thing only: telling
+	a new instant from the same one drawn again (Resolume draws each instant
+	for the preview, the output and thumbnails), so that a repeat re-shows the
+	field it already has instead of running another. See `Controls.h`.
 */
 class Plumbicon : public CFFGLPlugin
 {
@@ -66,11 +68,12 @@ public:
 	/// still passes.
 	FFResult SetTextParameter( unsigned int index, const char* value ) override;
 
-	/// Accepted, and deliberately inert. The charge model advances one field
-	/// per `ProcessOpenGL` call and never reads a clock -- see `Controls.h`.
-	/// It is taken and logged so that a host which drives it is not surprised
-	/// by a refusal, and so the diagnostics say what the host's clock looked
-	/// like if that ever matters.
+	/// The host's clock, used for ONE thing: a draw whose time has not moved
+	/// is the same instant drawn again, and re-shows the last field instead of
+	/// running another. The charge model itself never reads it -- a field is
+	/// a field, see `Controls.h` -- so its unit (Resolume sends milliseconds,
+	/// the harness seconds) never has to be decided: a repeat is the SAME
+	/// number in either.
 	FFResult SetTime( double time ) override;
 
 	/// The effective value of a parameter, with the Type override applied.
@@ -150,6 +153,12 @@ private:
 	/// of this one.
 	bool EnsureBuffers( int pictureWidth, int pictureHeight, bool wantHeld );
 
+	/// Fill held[ current ] with the signal the beam took on the last field,
+	/// on every line. Run the first time Two Fields is selected, so the lines
+	/// the first Two Fields field does not visit keep showing the picture
+	/// rather than black.
+	void SeedHeld( float beam );
+
 	ffglex::FFGLShader targetShader;
 	ffglex::FFGLShader heldShader;
 	ffglex::FFGLShader brightShader;
@@ -188,7 +197,36 @@ private:
 	/// be one.
 	unsigned int fieldIndex = 0;
 
-	double hostTime = -1.0;
+	/// Whether the last field run was a Two Fields one. The first Two Fields
+	/// field after a Frame one has to undo a beam pass that read EVERY line,
+	/// not just the lines of the other parity -- otherwise switching Field
+	/// Mode would leave half the lines carrying a field of charge the beam had
+	/// already taken. Cleared with the target.
+	bool lastFieldTwoFields = false;
+
+	/// Set by EnsureBuffers when Two Fields has just been selected on a
+	/// target that is being kept; ProcessOpenGL runs SeedHeld and clears it.
+	bool seedHeldPending = false;
+
+	//---------------------------------------------------------------------
+	// Repeats.
+	//
+	// Resolume draws each instant two or more times -- preview, output,
+	// thumbnails -- with SetTime restating the same time. The target counts
+	// FIELDS, so before this every one of those draws ran a field: lag and
+	// comet tails came out two or three times too short in Resolume, and
+	// burn-in built two or three times too fast. A repeat now re-shows the
+	// field it already has. See ProcessOpenGL.
+	//---------------------------------------------------------------------
+	double hostTime     = 0.0;  ///< the last value SetTime was given
+	bool clockSeen      = false;///< SetTime has been called at all
+	double lastHostTime = 0.0;  ///< the time of the last draw that ran a field
+	bool lastTimeValid  = false;
+	/// Draws in a row at the same host time. A few are the host drawing one
+	/// instant more than once; a long run is a clock that has stopped.
+	int repeatRun      = 0;
+	bool repeatsLogged = false;
+
 	int clockFrames = 0;
 
 	float params[ PT_COUNT ] = {};

@@ -15,6 +15,12 @@
 		pbtest --capacity               the target saturates
 		pbtest --burn                   the burn accumulator's two poles
 		pbtest --passthrough            a beam above capacity is the identity
+		pbtest --repeats                an instant drawn three times is the
+		                                same picture as drawn once
+		pbtest --construct              the constructor takes microseconds
+		pbtest --glstate                the host's GL state comes back
+		pbtest --alpha                  tails over transparency carry coverage
+		pbtest --fieldmode              Field Mode keeps the target
 		pbtest --bench                  the render cost
 		pbtest --card /tmp/card.png     the test card on its own
 		pbtest --pipe                   raw frames in, raw frames out
@@ -40,11 +46,15 @@
 
 	------------------------------------------------------------- the clock
 
-	There isn't one. The charge model advances one field per `ProcessOpenGL`
-	call and never reads `SetTime` -- see `Controls.h`. `--fps` and the
-	synthetic clock exist because the fleet's `--pipe` format has them and one
-	filming script drives any plugin in it; here they are inert, and that is
-	deliberate rather than an omission.
+	There isn't one in the model. The charge model advances one field per host
+	INSTANT and never reads a time -- see `Controls.h`. The rig drives SetTime
+	at 60 per second all the same, because the plugin reads it for one thing:
+	a draw at the same time as the last is the same instant drawn again
+	(Resolume draws each instant for the preview, the output and thumbnails),
+	and re-shows the field instead of running another. `--repeat N` draws every
+	instant N times, so any check can be run the way Resolume would run it.
+	`--fps` exists because the fleet's `--pipe` format has it and one filming
+	script drives any plugin in it; here it is inert, deliberately.
 
 	`--pipe` takes the fleet's frame format:
 
@@ -71,7 +81,9 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <dirent.h>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -470,9 +482,9 @@ bool applySetting( Plumbicon& plugin, const std::string& assignment, std::string
 
 int listParameters()
 {
-	//No GL. The constructor touches nothing but memory and a log file, which
-	//is what lets this run on a machine -- or a CI runner -- where creating a
-	//context fails outright.
+	//No GL. The constructor touches nothing but memory -- the log waits for
+	//InitGL, see --construct -- which is what lets this run on a machine, or a
+	//CI runner, where creating a context fails outright.
 	Plumbicon plugin;
 	std::printf( "%-3s %-18s %-9s %10s %9s %9s\n", "id", "name", "type", "default", "min", "max" );
 	for( unsigned int i = 0; i < Plumbicon::PT_COUNT; ++i )
@@ -487,6 +499,12 @@ int listParameters()
 	}
 	return 0;
 }
+
+/// Draws per host instant, from `--repeat N`. One is a host that draws each
+/// instant once; Resolume draws every instant two or more times (preview,
+/// output, thumbnails) and restates the same time for each. Every check runs
+/// under it, so `--lag --repeat 3` is the lag check as Resolume would run it.
+int gRepeat = 1;
 
 //===========================================================================
 // The rig: one plugin instance, one float source, one float target.
@@ -506,9 +524,9 @@ public:
 		inputStruct.Handle                              = source;
 		inputs[ 0 ]                                     = &inputStruct;
 
-		process.numInputTextures = 1;
-		process.inputTextures    = inputs;
-		process.HostFBO          = fbo;
+		process_.numInputTextures = 1;
+		process_.inputTextures    = inputs;
+		process_.HostFBO          = fbo;
 	}
 
 	~Rig()
@@ -536,21 +554,55 @@ public:
 		return true;
 	}
 
+	/// One host instant: the picture, drawn `repeat` times at the same time.
 	bool frame( const std::vector< float >& picture )
+	{
+		upload( picture );
+		const double time = nextTime();
+		for( int r = 0; r < repeat; ++r )
+		{
+			glBindFramebuffer( GL_FRAMEBUFFER, fbo );
+			glViewport( 0, 0, width, height );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( !process( time ) )
+				return false;
+		}
+		return true;
+	}
+
+	/// The picture into the source texture, and nothing drawn.
+	void upload( const std::vector< float >& picture )
 	{
 		glBindTexture( GL_TEXTURE_2D, source );
 		glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_FLOAT, picture.data() );
 		glBindTexture( GL_TEXTURE_2D, 0 );
+	}
 
-		glBindFramebuffer( GL_FRAMEBUFFER, fbo );
-		glViewport( 0, 0, width, height );
-		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-		glClear( GL_COLOR_BUFFER_BIT );
-		//SetTime is driven even though the model ignores it, because a host
-		//drives it and the plugin must be exercised the way a host does.
-		plugin.SetTime( static_cast< double >( fields ) / 60.0 );
-		++fields;
-		return plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+	/// The time of the next instant: an advancing clock at 60 per second, or
+	/// a stopped one when `frozen` is set.
+	double nextTime()
+	{
+		const double time = static_cast< double >( instant ) / 60.0;
+		if( !frozen )
+			++instant;
+		return time;
+	}
+
+	/// One draw, touching NOTHING of the GL state first -- for the check that
+	/// sets up a host's state itself. SetTime before every draw, the same
+	/// value each time for one instant, as a host restates its clock; not at
+	/// all when `clocked` is off, which is a host that never calls it.
+	bool process( double time )
+	{
+		if( clocked )
+			plugin.SetTime( time );
+		return plugin.ProcessOpenGL( &process_ ) == FF_SUCCESS;
+	}
+
+	GLuint framebuffer() const
+	{
+		return fbo;
 	}
 
 	std::vector< float > read() const
@@ -574,13 +626,17 @@ public:
 
 	int width, height;
 
+	int repeat   = gRepeat;///< draws per instant
+	bool clocked = true;   ///< SetTime is called at all
+	bool frozen  = false;  ///< the clock has stopped
+
 private:
 	Plumbicon plugin;
 	GLuint source = 0, output = 0, fbo = 0;
 	FFGLTextureStruct inputStruct  = {};
 	FFGLTextureStruct* inputs[ 1 ] = {};
-	ProcessOpenGLStruct process    = {};
-	int fields                     = 0;
+	ProcessOpenGLStruct process_   = {};
+	int instant                    = 0;
 };
 
 /// A flat field of one colour.
@@ -1527,6 +1583,927 @@ int runPassthroughCheck()
 }
 
 //===========================================================================
+// --repeats
+//===========================================================================
+/**
+	A host that draws an instant more than once gets the same picture as a
+	host that draws it once -- byte for byte.
+
+	Resolume draws every instant for the preview, the output and the
+	thumbnails, and restates the same SetTime for each draw. The target counts
+	FIELDS, and until this check existed every one of those draws ran one: in
+	Resolume a two-field lag lasted two thirds of a field, a comet tail came
+	out a third of its length, and burn-in built three times as fast as the
+	controls said. A repeat now re-shows the field the target already has.
+
+	**Tolerance: none.** A repeat runs the same shaders on the same buffers
+	with the same uniforms; there is no arithmetic between the two pictures to
+	allow for, so they are compared bitwise, every instant.
+
+	Three parts:
+
+	- once against twice and three times, over 90 instants of the moving card,
+	  for four settings that between them run every pass: the default
+	  Plumbicon (halation, noise), a Vidicon in Two Fields, an Image Orthicon
+	  (the halo) and a fast burn;
+	- a STOPPED clock. More than `kMaxRepeats` draws at one time is not a host
+	  drawing an instant again, it is a host whose clock has stopped -- or
+	  paused while the picture still moves -- and from there every draw runs a
+	  field again;
+	- a host that never calls SetTime runs a field every draw, as before.
+
+	And, for the record rather than as a pass mark, the lag the operator sees:
+	how many instants a highlight switched off stays lit, drawn once and drawn
+	three times.
+*/
+int runRepeatsCheck()
+{
+	//Plumbicon.cpp's, and the fleet's: past this many draws at one time the
+	//clock has stopped.
+	constexpr int kMaxRepeats = 8;
+
+	int failures = 0;
+
+	struct Case
+	{
+		const char* name;
+		std::vector< std::string > settings;
+	};
+	const Case cases[] = {
+		{ "Plumbicon (defaults)", {} },
+		{ "Vidicon, Two Fields", { "Type=2", "Field Mode=1", "Noise=0.6" } },
+		{ "Image Orthicon (halo)", { "Type=4", "Noise=0.4" } },
+		{ "Custom, fast burn", { "Type=0", "Sensitivity=0.6", "Burn Rate=1", "Burn Recovery=1", "Burn Depth=1" } },
+	};
+	constexpr int kInstants = 90;
+	constexpr int kW = 160, kH = 90;
+
+	for( const Case& c : cases )
+	{
+		Rig once( kW, kH ), twice( kW, kH ), thrice( kW, kH );
+		once.repeat   = 1;
+		twice.repeat  = 2;
+		thrice.repeat = 3;
+
+		std::string error;
+		if( !once.init( c.settings, error ) || !twice.init( c.settings, error ) || !thrice.init( c.settings, error ) )
+		{
+			std::fprintf( stderr, "repeats: %s\n", error.c_str() );
+			return 1;
+		}
+
+		int differTwice = 0, differThrice = 0, firstDiffer = -1;
+		double worst = 0.0;
+		for( int i = 0; i < kInstants; ++i )
+		{
+			const std::vector< float > picture = buildCard( kW, kH, i );
+			if( !once.frame( picture ) || !twice.frame( picture ) || !thrice.frame( picture ) )
+			{
+				std::fprintf( stderr, "repeats: ProcessOpenGL failed\n" );
+				return 1;
+			}
+			const std::vector< float > a = once.read();
+			const std::vector< float > b = twice.read();
+			const std::vector< float > d = thrice.read();
+
+			const bool sameTwice  = std::memcmp( a.data(), b.data(), a.size() * sizeof( float ) ) == 0;
+			const bool sameThrice = std::memcmp( a.data(), d.data(), a.size() * sizeof( float ) ) == 0;
+			differTwice += sameTwice ? 0 : 1;
+			differThrice += sameThrice ? 0 : 1;
+			if( ( !sameTwice || !sameThrice ) && firstDiffer < 0 )
+				firstDiffer = i;
+			for( size_t k = 0; k < a.size(); ++k )
+				worst = std::max( worst, double( std::fabs( a[ k ] - d[ k ] ) ) );
+		}
+
+		const bool ok = differTwice == 0 && differThrice == 0;
+		std::printf( "  %-22s x2: %2d of %d instants differ, x3: %2d differ (worst %.3g, first at %d)  %s\n",
+		             c.name, differTwice, kInstants, differThrice, worst, firstDiffer, ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	//The pass-through settings: the output is the field's own light, so a
+	//re-shown field and a new one cannot be confused.
+	std::vector< std::string > identity = quiet();
+	for( const char* s : { "Sensitivity=0.25", "Target Capacity=0.2", "Beam Current=1", "Lag Amount=0",
+	                       "Transfer Gamma=0.5", "Dark Current=0", "Recovery=0" } )
+		identity.push_back( s );
+
+	//-------------------------------------------------------------------
+	// A stopped clock. One white draw, then black draws at the SAME time:
+	// the first kMaxRepeats are repeats and re-show the white field, and
+	// every one after runs a field and shows black.
+	//-------------------------------------------------------------------
+	{
+		Rig rig( 32, 18 );
+		rig.repeat = 1;
+		rig.frozen = true;
+		std::string error;
+		if( !rig.init( identity, error ) )
+		{
+			std::fprintf( stderr, "repeats: %s\n", error.c_str() );
+			return 1;
+		}
+		const std::vector< float > white = flat( 32, 18, 1.0f );
+		const std::vector< float > black = flat( 32, 18, 0.0f );
+		rig.frame( white );
+
+		std::string pattern;
+		bool ok = true;
+		for( int n = 1; n <= kMaxRepeats + 4; ++n )
+		{
+			rig.frame( black );
+			const bool lit = rig.at( rig.read(), 16, 9, 0 ) > 0.5f;
+			pattern += lit ? 'W' : 'b';
+			ok = ok && lit == ( n <= kMaxRepeats );
+		}
+		std::printf( "  stopped clock: black draws at one time show %s (want %d W, then b)  %s\n",
+		             pattern.c_str(), kMaxRepeats, ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	//-------------------------------------------------------------------
+	// No SetTime at all: every draw is a new field.
+	//-------------------------------------------------------------------
+	{
+		Rig rig( 32, 18 );
+		rig.repeat  = 1;
+		rig.clocked = false;
+		std::string error;
+		if( !rig.init( identity, error ) )
+		{
+			std::fprintf( stderr, "repeats: %s\n", error.c_str() );
+			return 1;
+		}
+		rig.frame( flat( 32, 18, 1.0f ) );
+		const bool white = rig.at( rig.read(), 16, 9, 0 ) > 0.5f;
+		rig.frame( flat( 32, 18, 0.0f ) );
+		const bool black = rig.at( rig.read(), 16, 9, 0 ) < 0.5f;
+		const bool ok    = white && black;
+		std::printf( "  no SetTime: every draw runs a field  %s\n", ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	//-------------------------------------------------------------------
+	// For the record: the --lag settings, a highlight switched off, counted
+	// in INSTANTS, drawn once and drawn three times.
+	//-------------------------------------------------------------------
+	{
+		std::vector< std::string > lag = quiet();
+		for( const char* s : { "Sensitivity=0.5", "Target Capacity=0.30", "Beam Current=0.5", "Lag Amount=0",
+		                       "Transfer Gamma=0.5", "Dark Current=0", "Recovery=0" } )
+			lag.push_back( s );
+
+		int lit[ 2 ] = { 0, 0 };
+		const int repeats[ 2 ] = { 1, 3 };
+		for( int k = 0; k < 2; ++k )
+		{
+			Rig rig( 32, 18 );
+			rig.repeat = repeats[ k ];
+			std::string error;
+			if( !rig.init( lag, error ) )
+			{
+				std::fprintf( stderr, "repeats: %s\n", error.c_str() );
+				return 1;
+			}
+			for( int i = 0; i < 12; ++i )
+				rig.frame( flat( 32, 18, 1.0f ) );
+			for( int i = 1; i <= 12; ++i )
+			{
+				rig.frame( flat( 32, 18, 0.0f ) );
+				if( rig.at( rig.read(), 16, 9, 0 ) > 0.0f )
+					lit[ k ] = i;
+			}
+		}
+		const bool ok = lit[ 0 ] == lit[ 1 ];
+		std::printf( "  a highlight switched off stays lit %d instants drawn once, %d drawn three times  %s\n",
+		             lit[ 0 ], lit[ 1 ], ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	std::printf( "%s\n", failures == 0 ? "repeats: ok" : "repeats: FAILED" );
+	return failures == 0 ? 0 : 1;
+}
+
+//===========================================================================
+// --construct
+//===========================================================================
+/**
+	The constructor takes microseconds and touches no disk; the log is made at
+	InitGL, and a quote in its path does not stop it.
+
+	Arena 7.29 deinitialises one instance on another thread while it
+	instantiates the next, and the SDK's prototype can be deleted mid
+	`instantiateGL` if construction is slow. Up to this check the constructor
+	opened the log, and making the log folder was
+	`std::system( "mkdir -p '...'" )`: a shell spawned inside the host, 3-8 ms,
+	and a single quote anywhere in the path -- a `$HOME` with an apostrophe --
+	broke the command so the log was never written at all.
+
+	**The limit is one millisecond for the slowest of twenty constructions**,
+	and that is not a fit to this machine: a constructor that only fills a
+	parameter table takes tens of microseconds, and spawning any process takes
+	milliseconds on every machine there is, so the gap is two orders of
+	magnitude either side of the line. The folder half is exact: the
+	constructor must not create the log folder at all.
+
+	The log folder is redirected with PLUMBICON_LOG_DIR into a temporary
+	directory, which is removed afterwards.
+*/
+void removeTree( const std::string& path )
+{
+	if( DIR* dir = opendir( path.c_str() ) )
+	{
+		while( const dirent* entry = readdir( dir ) )
+		{
+			const std::string name = entry->d_name;
+			if( name == "." || name == ".." )
+				continue;
+			const std::string child = path + "/" + name;
+			struct stat info;
+			if( lstat( child.c_str(), &info ) == 0 && S_ISDIR( info.st_mode ) )
+				removeTree( child );
+			else
+				unlink( child.c_str() );
+		}
+		closedir( dir );
+	}
+	rmdir( path.c_str() );
+}
+
+bool hasLogFile( const std::string& folder )
+{
+	bool found = false;
+	if( DIR* dir = opendir( folder.c_str() ) )
+	{
+		while( const dirent* entry = readdir( dir ) )
+		{
+			const std::string name = entry->d_name;
+			if( name.rfind( "plumbicon.", 0 ) == 0 && name.size() > 4 && name.substr( name.size() - 4 ) == ".log" )
+				found = true;
+		}
+		closedir( dir );
+	}
+	return found;
+}
+
+int runConstructCheck()
+{
+	const char* tmp       = std::getenv( "TMPDIR" );
+	std::string pattern   = std::string( tmp && *tmp ? tmp : "/tmp" ) + "/pbtest-construct-XXXXXX";
+	std::vector< char > buffer( pattern.begin(), pattern.end() );
+	buffer.push_back( '\0' );
+	if( mkdtemp( buffer.data() ) == nullptr )
+	{
+		std::fprintf( stderr, "construct: cannot make a temporary directory\n" );
+		return 1;
+	}
+	const std::string base = buffer.data();
+
+	int failures = 0;
+
+	//-------------------------------------------------------------------
+	// The constructor: fast, and no folder.
+	//-------------------------------------------------------------------
+	const std::string probe = base + "/constructor";
+	setenv( "PLUMBICON_LOG_DIR", probe.c_str(), 1 );
+
+	constexpr int kConstructions = 20;
+	constexpr double kLimitMs    = 1.0;
+	double worst = 0.0, total = 0.0;
+	for( int i = 0; i < kConstructions; ++i )
+	{
+		const auto start = std::chrono::steady_clock::now();
+		Plumbicon* plugin = new Plumbicon();
+		const auto end    = std::chrono::steady_clock::now();
+		delete plugin;
+		const double ms = std::chrono::duration< double >( end - start ).count() * 1000.0;
+		worst           = std::max( worst, ms );
+		total += ms;
+	}
+	{
+		const bool ok = worst < kLimitMs;
+		std::printf( "  constructor: slowest of %d took %.1f us, mean %.1f us (limit %.0f us)  %s\n",
+		             kConstructions, worst * 1000.0, total / kConstructions * 1000.0, kLimitMs * 1000.0,
+		             ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+	{
+		struct stat info;
+		const bool touched = stat( probe.c_str(), &info ) == 0;
+		std::printf( "  constructor: the log folder %s  %s\n",
+		             touched ? "WAS CREATED -- the constructor did file-system work" : "was not touched",
+		             touched ? "FAILED" : "ok" );
+		if( touched )
+			++failures;
+	}
+
+	//-------------------------------------------------------------------
+	// InitGL makes the log, in a path with a quote in it.
+	//-------------------------------------------------------------------
+	const std::string quoted = base + "/it's a log/plumbicon";
+	setenv( "PLUMBICON_LOG_DIR", quoted.c_str(), 1 );
+	{
+		Rig rig( 16, 16 );
+		std::string error;
+		if( !rig.init( quiet(), error ) || !rig.frame( flat( 16, 16, 0.5f ) ) )
+		{
+			std::fprintf( stderr, "construct: %s\n", error.empty() ? "ProcessOpenGL failed" : error.c_str() );
+			removeTree( base );
+			return 1;
+		}
+	}
+	{
+		const bool written = hasLogFile( quoted );
+		std::printf( "  InitGL: the log is written to a folder named \"it's a log\"  %s\n",
+		             written ? "ok" : "FAILED" );
+		if( !written )
+			++failures;
+	}
+
+	unsetenv( "PLUMBICON_LOG_DIR" );
+	removeTree( base );
+
+	std::printf( "%s\n", failures == 0 ? "construct: ok" : "construct: FAILED" );
+	return failures == 0 ? 0 : 1;
+}
+
+//===========================================================================
+// --glstate
+//===========================================================================
+/**
+	The host gets its GL state back, and a busy host gets the same picture as
+	a quiet one.
+
+	A plugin shares the host's context, and anything it leaves changed is
+	changed for whatever the host draws next. Every ffglex `Scoped*` binding
+	clears to 0 rather than restoring, and interleaved activation/binding
+	scopes are only right for two units -- the composite binds five, so its
+	scopes unwound in an order that left this plugin's state, held and
+	halation textures bound on units 1, 2 and 3. The program, the vertex array
+	and the active unit came back as 0, and a frame that allocated left the
+	clear colour at transparent black and the read framebuffer on the draw
+	one.
+
+	The "busy" host binds its own texture on eight units, leaves unit 3
+	active, has a program, a vertex array and a buffer bound, a read
+	framebuffer that is not its draw framebuffer, a clear colour, odd pixel
+	alignments and BLENDING ON. Each state is read back by the HARNESS, never
+	by asking the plugin's own guard what it saved -- that would only prove
+	the guard agrees with itself.
+
+	The sequence covers every path that allocates or frees: the first frame
+	(the target), a switch into Two Fields (the held pair) and back out.
+
+	**Tolerance on the picture: none.** The same frames under a busy host and
+	a quiet one must be bitwise identical. Under the old code the busy host's
+	blending reached the plugin's own passes and blended each field's charge
+	into a stale ping-pong buffer.
+*/
+struct GLSnapshot
+{
+	GLint blend = 0, srcRGB = 0, dstRGB = 0, srcAlpha = 0, dstAlpha = 0, eqRGB = 0, eqAlpha = 0;
+	GLint activeUnit = 0;
+	GLint units[ 8 ] = {};
+	GLint program = 0, vertexArray = 0, arrayBuffer = 0;
+	GLint drawFBO = 0, readFBO = 0;
+	GLint viewport[ 4 ] = {};
+	GLfloat clear[ 4 ] = {};
+	GLint packAlignment = 0, unpackAlignment = 0;
+};
+
+GLSnapshot snapshotGL()
+{
+	GLSnapshot s;
+	s.blend = glIsEnabled( GL_BLEND );
+	glGetIntegerv( GL_BLEND_SRC_RGB, &s.srcRGB );
+	glGetIntegerv( GL_BLEND_DST_RGB, &s.dstRGB );
+	glGetIntegerv( GL_BLEND_SRC_ALPHA, &s.srcAlpha );
+	glGetIntegerv( GL_BLEND_DST_ALPHA, &s.dstAlpha );
+	glGetIntegerv( GL_BLEND_EQUATION_RGB, &s.eqRGB );
+	glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &s.eqAlpha );
+	glGetIntegerv( GL_ACTIVE_TEXTURE, &s.activeUnit );
+	for( int i = 0; i < 8; ++i )
+	{
+		glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + i ) );
+		glGetIntegerv( GL_TEXTURE_BINDING_2D, &s.units[ i ] );
+	}
+	glActiveTexture( static_cast< GLenum >( s.activeUnit ) );
+	glGetIntegerv( GL_CURRENT_PROGRAM, &s.program );
+	glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &s.vertexArray );
+	glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &s.arrayBuffer );
+	glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &s.drawFBO );
+	glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &s.readFBO );
+	glGetIntegerv( GL_VIEWPORT, s.viewport );
+	glGetFloatv( GL_COLOR_CLEAR_VALUE, s.clear );
+	glGetIntegerv( GL_PACK_ALIGNMENT, &s.packAlignment );
+	glGetIntegerv( GL_UNPACK_ALIGNMENT, &s.unpackAlignment );
+	return s;
+}
+
+std::string diffGL( const GLSnapshot& a, const GLSnapshot& b )
+{
+	std::string out;
+	auto note = [ & ]( bool same, const std::string& what ) {
+		if( !same )
+			out += ( out.empty() ? "" : ", " ) + what;
+	};
+	note( a.blend == b.blend, "blend enable" );
+	note( a.srcRGB == b.srcRGB && a.dstRGB == b.dstRGB && a.srcAlpha == b.srcAlpha && a.dstAlpha == b.dstAlpha,
+	      "blend func" );
+	note( a.eqRGB == b.eqRGB && a.eqAlpha == b.eqAlpha, "blend equation" );
+	note( a.activeUnit == b.activeUnit, "active unit" );
+	for( int i = 0; i < 8; ++i )
+		note( a.units[ i ] == b.units[ i ], "unit " + std::to_string( i ) + " texture" );
+	note( a.program == b.program, "program" );
+	note( a.vertexArray == b.vertexArray, "vertex array" );
+	note( a.arrayBuffer == b.arrayBuffer, "array buffer" );
+	note( a.drawFBO == b.drawFBO, "draw framebuffer" );
+	note( a.readFBO == b.readFBO, "read framebuffer" );
+	note( std::memcmp( a.viewport, b.viewport, sizeof( a.viewport ) ) == 0, "viewport" );
+	note( std::memcmp( a.clear, b.clear, sizeof( a.clear ) ) == 0, "clear colour" );
+	note( a.packAlignment == b.packAlignment && a.unpackAlignment == b.unpackAlignment, "pixel alignment" );
+	return out;
+}
+
+GLuint makeHostProgram()
+{
+	const char* vertex   = "#version 410 core\nlayout( location = 0 ) in vec4 p;\nvoid main() { gl_Position = p; }\n";
+	const char* fragment = "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n";
+	const GLuint vs      = glCreateShader( GL_VERTEX_SHADER );
+	const GLuint fs      = glCreateShader( GL_FRAGMENT_SHADER );
+	glShaderSource( vs, 1, &vertex, nullptr );
+	glShaderSource( fs, 1, &fragment, nullptr );
+	glCompileShader( vs );
+	glCompileShader( fs );
+	const GLuint program = glCreateProgram();
+	glAttachShader( program, vs );
+	glAttachShader( program, fs );
+	glLinkProgram( program );
+	glDeleteShader( vs );
+	glDeleteShader( fs );
+	return program;
+}
+
+int runGLStateCheck()
+{
+	constexpr int kW = 96, kH = 54;
+	int failures = 0;
+
+	//The host's own objects.
+	GLuint hostTextures[ 8 ] = {};
+	glGenTextures( 8, hostTextures );
+	for( GLuint t : hostTextures )
+	{
+		glBindTexture( GL_TEXTURE_2D, t );
+		const float texel[ 4 ] = { 0.5f, 0.5f, 0.5f, 1.0f };
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_FLOAT, texel );
+	}
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	const GLuint hostProgram = makeHostProgram();
+	GLuint hostVertexArray = 0, hostBuffer = 0;
+	glGenVertexArrays( 1, &hostVertexArray );
+	glGenBuffers( 1, &hostBuffer );
+	glBindBuffer( GL_ARRAY_BUFFER, hostBuffer );
+	glBufferData( GL_ARRAY_BUFFER, 64, nullptr, GL_STATIC_DRAW );
+	glBindBuffer( GL_ARRAY_BUFFER, 0 );
+	const GLuint readTexture = makeFloatTexture( kW, kH, nullptr );
+	const GLuint readFBO     = makeFramebuffer( readTexture );
+
+	//The sequence: the frame that allocates the target, two steady frames,
+	//into Two Fields (the held pair is allocated), a steady one, and out
+	//again (it is freed).
+	struct Step
+	{
+		const char* what;
+		float fieldMode;
+	};
+	const Step steps[] = {
+		{ "first frame (allocates)", 0.0f }, { "steady", 0.0f },          { "steady", 0.0f },
+		{ "into Two Fields", 1.0f },          { "steady, Two Fields", 1.0f }, { "back to Frame", 0.0f },
+		{ "steady", 0.0f },
+	};
+
+	std::vector< std::vector< float > > quietFrames, busyFrames;
+	for( int busy = 0; busy < 2; ++busy )
+	{
+		Rig rig( kW, kH );
+		rig.repeat = 1;
+		std::string error;
+		if( !rig.init( {}, error ) )
+		{
+			std::fprintf( stderr, "glstate: %s\n", error.c_str() );
+			return 1;
+		}
+
+		int index = 0;
+		for( const Step& step : steps )
+		{
+			rig.set( Plumbicon::PT_FIELD_MODE, step.fieldMode );
+			rig.upload( buildCard( kW, kH, index ) );
+
+			//The host's state, set up by the host.
+			glBindFramebuffer( GL_FRAMEBUFFER, rig.framebuffer() );
+			glViewport( 0, 0, kW, kH );
+			glDisable( GL_BLEND );
+			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glClear( GL_COLOR_BUFFER_BIT );
+			if( busy )
+			{
+				for( int i = 0; i < 8; ++i )
+				{
+					glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + i ) );
+					glBindTexture( GL_TEXTURE_2D, hostTextures[ i ] );
+				}
+				glActiveTexture( GL_TEXTURE3 );
+				glUseProgram( hostProgram );
+				glBindVertexArray( hostVertexArray );
+				glBindBuffer( GL_ARRAY_BUFFER, hostBuffer );
+				glBindFramebuffer( GL_READ_FRAMEBUFFER, readFBO );
+				glEnable( GL_BLEND );
+				glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA );
+				glBlendEquation( GL_FUNC_ADD );
+				glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+				glPixelStorei( GL_UNPACK_ALIGNMENT, 1 );
+				glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+			}
+
+			const GLSnapshot before = snapshotGL();
+			if( !rig.process( rig.nextTime() ) )
+			{
+				std::fprintf( stderr, "glstate: ProcessOpenGL failed\n" );
+				return 1;
+			}
+			const GLSnapshot after = snapshotGL();
+			const std::string leaked = diffGL( before, after );
+			const bool ok = leaked.empty();
+			std::printf( "  %-5s host, %-24s %s%s  %s\n", busy ? "busy" : "quiet", step.what,
+			             ok ? "state comes back" : "changed: ", leaked.c_str(), ok ? "ok" : "FAILED" );
+			if( !ok )
+				++failures;
+
+			//Back to plain state for the harness's own readback.
+			glUseProgram( 0 );
+			glBindVertexArray( 0 );
+			glBindBuffer( GL_ARRAY_BUFFER, 0 );
+			glDisable( GL_BLEND );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+			glActiveTexture( GL_TEXTURE0 );
+			( busy ? busyFrames : quietFrames ).push_back( rig.read() );
+			++index;
+		}
+	}
+
+	size_t differ = 0;
+	for( size_t i = 0; i < quietFrames.size(); ++i )
+		if( std::memcmp( quietFrames[ i ].data(), busyFrames[ i ].data(), quietFrames[ i ].size() * sizeof( float ) ) != 0 )
+			++differ;
+	std::printf( "  a busy host's picture is the quiet host's, bitwise: %zu of %zu frames differ  %s\n", differ,
+	             quietFrames.size(), differ == 0 ? "ok" : "FAILED" );
+	if( differ != 0 )
+		++failures;
+
+	glDeleteFramebuffers( 1, &readFBO );
+	glDeleteTextures( 1, &readTexture );
+	glDeleteBuffers( 1, &hostBuffer );
+	glDeleteVertexArrays( 1, &hostVertexArray );
+	glDeleteProgram( hostProgram );
+	glDeleteTextures( 8, hostTextures );
+
+	std::printf( "%s\n", failures == 0 ? "glstate: ok" : "glstate: FAILED" );
+	return failures == 0 ? 0 : 1;
+}
+
+//===========================================================================
+// --alpha
+//===========================================================================
+/**
+	A tail over a transparent area carries coverage with its colour, nothing
+	lands in a transparent area the clip never lit, and an antialiased edge
+	keeps its colour through the transfer gamma.
+
+	An EFFECT's input and output are premultiplied. The target stores the
+	premultiplied light, which is right -- averaging and integrating
+	premultiplied values is what coverage means -- but the output used to
+	carry the CURRENT source alpha. So a comet tail, a lag or a halation left
+	over a hole in the clip came out as colour with no coverage under it,
+	which the host ADDS to whatever is below: a ghost glowing through the
+	hole. The noise and the dark current did the same over every transparent
+	pixel of the layer. And `pow()` ran on the premultiplied light, so an
+	antialiased edge was bent differently from the interior: a dark fringe
+	above a transfer gamma of 1, a bright one below it.
+
+	Three parts, each with its own tolerance:
+
+	- **every partly covered pixel is valid premultiplied**, rgb <= alpha,
+	  after a white patch has crossed a transparent field with noise,
+	  halation and dark current all on. The allowance is the noise's own: it
+	  is premultiplied by the coverage and then added, so it can carry a
+	  pixel at most half its peak-to-peak amplitude past its coverage -- the
+	  same excess an opaque pixel has above 1.0. Fully covered pixels are
+	  left out: above 1.0 there is the picture's own headroom, as on any
+	  opaque clip;
+	- **the tail behind the patch has coverage** where the source has none,
+	  and at least half of it, since a lag tail is a full-amplitude signal;
+	- **a transparent area the patch never came near is exactly (0,0,0,0)**,
+	  with noise and dark current on. Exactly, because it is zero light times
+	  everything;
+	- **an alpha ramp of one straight colour keeps that colour** under a
+	  transfer gamma of 1.5 and of 0.65, with the beam above capacity so the
+	  output is the transfer alone: rgb = alpha * pow( colour, gamma ), to the
+	  GLSL spec's accuracy for pow (`kPowBound`), and alpha bitwise.
+*/
+int runAlphaCheck()
+{
+	int failures = 0;
+
+	//-------------------------------------------------------------------
+	// A patch crossing a transparent field.
+	//-------------------------------------------------------------------
+	{
+		constexpr int kW = 320, kH = 128;
+		constexpr int kVelocity = 4, kPatch = 64, kStart = 16, kFields = 24, kRows = 32;
+		const float noiseParam = 1.0f;
+		const double noisePeak = NoiseFromParam( noiseParam );
+
+		std::vector< std::string > settings = {
+			"Type=0", "Field Mode=0", "Burn Depth=0", "Halo=0", "Monochrome=0", "Mix=1",
+			"Sensitivity=0.5", "Target Capacity=0.30", "Beam Current=0.5", "Lag Amount=0",
+			"Transfer Gamma=0.5", "Recovery=0",
+			"Noise=1", "Halation=1", "Halation Radius=0", "Bloom Threshold=0.1", "Dark Current=1",
+		};
+
+		Rig rig( kW, kH );
+		std::string error;
+		if( !rig.init( settings, error ) )
+		{
+			std::fprintf( stderr, "alpha: %s\n", error.c_str() );
+			return 1;
+		}
+
+		int x0 = kStart;
+		for( int t = 0; t <= kFields; ++t )
+		{
+			//Transparent everywhere but the patch, which is opaque white, in
+			//the bottom kRows rows.
+			std::vector< float > picture( static_cast< size_t >( kW ) * kH * 4, 0.0f );
+			x0 = kStart + kVelocity * t;
+			for( int y = 0; y < kRows; ++y )
+				for( int x = x0; x < x0 + kPatch && x < kW; ++x )
+				{
+					const size_t i = ( static_cast< size_t >( y ) * kW + x ) * 4;
+					picture[ i + 0 ] = picture[ i + 1 ] = picture[ i + 2 ] = picture[ i + 3 ] = 1.0f;
+				}
+			if( !rig.frame( picture ) )
+			{
+				std::fprintf( stderr, "alpha: ProcessOpenGL failed\n" );
+				return 1;
+			}
+		}
+
+		const std::vector< float > image = rig.read();
+
+		//Only where the coverage is short of 1. A fully covered pixel above 1.0
+		//is the picture's own headroom -- the halation adds light to an opaque
+		//highlight exactly as it does on an opaque clip -- and has no more
+		//coverage to take.
+		double worstExcess = 0.0;
+		int invalid = 0, partial = 0;
+		for( size_t i = 0; i < image.size(); i += 4 )
+		{
+			const double a = image[ i + 3 ];
+			if( a >= 1.0 )
+				continue;
+			++partial;
+			const double allow = a * noisePeak * 0.5 + 1e-6;
+			for( int c = 0; c < 3; ++c )
+			{
+				const double excess = double( image[ i + c ] ) - a;
+				worstExcess         = std::max( worstExcess, excess );
+				if( excess > allow )
+					++invalid;
+			}
+		}
+		{
+			const bool ok = invalid == 0;
+			std::printf( "  premultiplied: %d channels over their coverage, of %d pixels short of full "
+			             "coverage (worst excess %.4f, noise allows %.4f x alpha)  %s\n",
+			             invalid, partial, worstExcess, noisePeak * 0.5, ok ? "ok" : "FAILED" );
+			if( !ok )
+				++failures;
+		}
+
+		//The tail: 11 to 15 pixels behind the patch, where the source is
+		//transparent and the target still holds the highlight -- the third
+		//and fourth dark reads of a tail that is flat for four (see --comet).
+		//At a Halation Radius of zero the patch's own glow is spent well
+		//before that, so what is there is the lag, and the lag's own
+		//halation on top of it.
+		double tailAlpha = 1.0, tailRed = 0.0;
+		for( int x = x0 - 15; x <= x0 - 11; ++x )
+		{
+			tailAlpha = std::min( tailAlpha, double( rig.at( image, x, kRows / 2, 3 ) ) );
+			tailRed   = std::max( tailRed, double( rig.at( image, x, kRows / 2, 0 ) ) );
+		}
+		{
+			const bool ok = tailAlpha >= 0.5 && tailRed > 0.5;
+			std::printf( "  the tail over transparency: signal %.3f, coverage at least %.3f (want >= 0.5)  %s\n",
+			             tailRed, tailAlpha, ok ? "ok" : "FAILED" );
+			if( !ok )
+				++failures;
+		}
+
+		//Far away: the top 32 rows, 64 rows clear of the patch.
+		double farWorst = 0.0;
+		for( int y = kH - 32; y < kH; ++y )
+			for( int x = 0; x < kW; ++x )
+				for( int c = 0; c < 4; ++c )
+					farWorst = std::max( farWorst, double( std::fabs( rig.at( image, x, y, c ) ) ) );
+		{
+			const bool ok = farWorst == 0.0;
+			std::printf( "  a transparent area never lit, noise and dark current on: worst %.3g (want exactly 0)  %s\n",
+			             farWorst, ok ? "ok" : "FAILED" );
+			if( !ok )
+				++failures;
+		}
+	}
+
+	//-------------------------------------------------------------------
+	// An alpha ramp of one straight colour, through the transfer gamma.
+	//-------------------------------------------------------------------
+	const float colour[ 3 ] = { 0.9f, 0.6f, 0.3f };
+	const float gammaParams[] = { 1.0f, 0.15f };
+	for( const float gammaParam : gammaParams )
+	{
+		constexpr int kW = 128, kH = 8;
+		const double gamma = TransferGammaFromParam( gammaParam );
+
+		std::vector< std::string > settings = quiet();
+		for( const char* s : { "Sensitivity=0.25", "Target Capacity=0.2", "Beam Current=1", "Lag Amount=0",
+		                       "Dark Current=0", "Recovery=0" } )
+			settings.push_back( s );
+		settings.push_back( "Transfer Gamma=" + std::to_string( gammaParam ) );
+
+		Rig rig( kW, kH );
+		std::string error;
+		if( !rig.init( settings, error ) )
+		{
+			std::fprintf( stderr, "alpha: %s\n", error.c_str() );
+			return 1;
+		}
+
+		std::vector< float > picture( static_cast< size_t >( kW ) * kH * 4 );
+		for( int y = 0; y < kH; ++y )
+			for( int x = 0; x < kW; ++x )
+			{
+				const size_t i = ( static_cast< size_t >( y ) * kW + x ) * 4;
+				const float a  = ( static_cast< float >( x ) + 0.5f ) / static_cast< float >( kW );
+				for( int c = 0; c < 3; ++c )
+					picture[ i + c ] = colour[ c ] * a;
+				picture[ i + 3 ] = a;
+			}
+		for( int i = 0; i < 3; ++i )
+			rig.frame( picture );
+
+		const std::vector< float > image = rig.read();
+		double worst = 0.0, worstAlpha = 0.0, worstStraight = 1.0, edgeStraight = 0.0;
+		for( int x = 0; x < kW; ++x )
+		{
+			const size_t i = ( static_cast< size_t >( kH / 2 ) * kW + x ) * 4;
+			const double a = picture[ i + 3 ];
+			for( int c = 0; c < 3; ++c )
+			{
+				const double want = a * std::pow( double( colour[ c ] ), gamma );
+				worst             = std::max( worst, std::fabs( double( image[ i + c ] ) - want ) );
+			}
+			worstAlpha = std::max( worstAlpha, std::fabs( double( image[ i + 3 ] ) - a ) );
+			if( x == 0 )
+				edgeStraight = double( image[ i ] ) / std::max( 1e-9, double( image[ i + 3 ] ) );
+		}
+		worstStraight = std::pow( double( colour[ 0 ] ), gamma );
+		const bool ok = worst <= kPowBound && worstAlpha == 0.0;
+		std::printf( "  gamma %.2f alpha ramp: worst %.3g against a x pow( colour, gamma ) (tol %.1g); red at "
+		             "the faintest edge %.4f straight, interior %.4f; alpha %.3g  %s\n",
+		             gamma, worst, kPowBound, edgeStraight, worstStraight, worstAlpha, ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	std::printf( "%s\n", failures == 0 ? "alpha: ok" : "alpha: FAILED" );
+	return failures == 0 ? 0 : 1;
+}
+
+//===========================================================================
+// --fieldmode
+//===========================================================================
+/**
+	Switching Field Mode keeps the target: the burn survives it, and the
+	switch shows the picture on every line.
+
+	Entering Two Fields used to clear the state buffers along with the new
+	held pair. So a burn-in built over minutes, and whatever lag was in
+	flight, vanished the moment an operator tried the other scan -- and the
+	first Two Fields field showed black on every line its beam did not
+	visit, because the held signal it reads there started empty.
+
+	The --burn settings: 400 fields of white at the fastest rise pole in
+	Frame mode, then one field in Two Fields and one back in Frame.
+
+	- **into Two Fields**: the line the beam reads shows `1 - burn( 400 )`,
+	  and the line it does not shows what the last Frame field showed,
+	  `1 - burn( 399 )`. Either row may be either parity, as in --lag.
+	- **back to Frame**: both lines show `1 - burn( 401 )`.
+
+	Tolerance: --burn's, for the field count reached, which is its derivation
+	for n fields of subtract-multiply-add plus the two pow terms. A cleared
+	target misses by the whole burn, about 0.86.
+*/
+int runFieldModeCheck()
+{
+	const std::vector< std::string > sliders = {
+		"Sensitivity=0.25", "Target Capacity=0.5", "Beam Current=1", "Lag Amount=0", "Transfer Gamma=0.5",
+		"Dark Current=0", "Recovery=0", "Burn Rate=1", "Burn Recovery=1",
+	};
+	const Physics p = physicsOf( 0.25f, 0.5f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f );
+	const double drive = double( 0.2126f ) + double( 0.7152f ) + double( 0.0722f );
+	auto burnAfter     = [ & ]( int n ) { return drive * ( 1.0 - std::pow( 1.0 - double( p.burnRise ), n ) ); };
+
+	constexpr int kRise = 400;
+	constexpr int kW = 32, kH = 18;
+
+	std::vector< std::string > settings = quiet();
+	settings.insert( settings.end(), sliders.begin(), sliders.end() );
+	for( std::string& s : settings )
+		if( s == "Burn Depth=0" )
+			s = "Burn Depth=1";
+
+	Rig rig( kW, kH );
+	std::string error;
+	if( !rig.init( settings, error ) )
+	{
+		std::fprintf( stderr, "fieldmode: %s\n", error.c_str() );
+		return 1;
+	}
+
+	const std::vector< float > white = flat( kW, kH, 1.0f );
+	for( int n = 1; n <= kRise; ++n )
+		if( !rig.frame( white ) )
+		{
+			std::fprintf( stderr, "fieldmode: ProcessOpenGL failed\n" );
+			return 1;
+		}
+
+	int failures = 0;
+	std::printf( "  after %d fields of white: burn %.6f, so a white field reads %.6f\n", kRise, burnAfter( kRise ),
+	             1.0 - burnAfter( kRise ) );
+
+	//Into Two Fields.
+	rig.set( Plumbicon::PT_FIELD_MODE, 1.0f );
+	rig.frame( white );
+	{
+		const std::vector< float > image = rig.read();
+		const double a      = rig.at( image, kW / 2, kH / 2, 0 );
+		const double b      = rig.at( image, kW / 2, kH / 2 + 1, 0 );
+		const double read   = 1.0 - burnAfter( kRise );
+		const double held   = 1.0 - burnAfter( kRise - 1 );
+		const double tol    = 4.0 * ( kRise + 1 ) * 1.1920929e-7 + 2.0 * kPowBound;
+		const double best   = std::min( std::max( std::fabs( a - read ), std::fabs( b - held ) ),
+		                                std::max( std::fabs( a - held ), std::fabs( b - read ) ) );
+		const bool ok       = best <= tol;
+		std::printf( "  into Two Fields: adjacent rows %.6f and %.6f against %.6f (read) and %.6f (held), "
+		             "worst %.3g (tol %.2g)  %s\n",
+		             a, b, read, held, best, tol, ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	//Back to Frame.
+	rig.set( Plumbicon::PT_FIELD_MODE, 0.0f );
+	rig.frame( white );
+	{
+		const std::vector< float > image = rig.read();
+		const double a    = rig.at( image, kW / 2, kH / 2, 0 );
+		const double b    = rig.at( image, kW / 2, kH / 2 + 1, 0 );
+		const double want = 1.0 - burnAfter( kRise + 1 );
+		const double tol  = 4.0 * ( kRise + 2 ) * 1.1920929e-7 + 2.0 * kPowBound;
+		const double worst = std::max( std::fabs( a - want ), std::fabs( b - want ) );
+		const bool ok      = worst <= tol;
+		std::printf( "  back to Frame: rows %.6f and %.6f against %.6f, worst %.3g (tol %.2g)  %s\n", a, b, want,
+		             worst, tol, ok ? "ok" : "FAILED" );
+		if( !ok )
+			++failures;
+	}
+
+	std::printf( "%s\n", failures == 0 ? "fieldmode: ok" : "fieldmode: FAILED" );
+	return failures == 0 ? 0 : 1;
+}
+
+//===========================================================================
 // --bench
 //===========================================================================
 double benchAt( int width, int height, int frames, const std::vector< std::string >& settings )
@@ -1611,6 +2588,13 @@ void usage()
 		"  --capacity        the target saturates\n"
 		"  --burn            the burn accumulator's two poles\n"
 		"  --passthrough     a beam above capacity is the identity\n"
+		"  --repeats         an instant drawn 2 or 3 times is the same picture as drawn once\n"
+		"  --construct       the constructor takes microseconds and touches no disk\n"
+		"  --glstate         the host's GL state comes back, and a busy host's picture is a quiet one's\n"
+		"  --alpha           tails over transparency carry coverage; nothing lands in a hole\n"
+		"  --fieldmode       switching Field Mode keeps the target, burn and all\n"
+		"  --repeat N        draw every instant N times at the same host time, as Resolume\n"
+		"                    does (default 1). Applies to every check and to --out and --pipe\n"
 		"  --bench           time ProcessOpenGL at 720p, 1080p and 4K\n"
 		"  --pipe            raw RGBA frames on stdin, raw RGBA frames on stdout\n"
 		"  --script PATH     parameter cues for --pipe: 'frame Name Value'\n"
@@ -1702,6 +2686,8 @@ int main( int argc, char** argv )
 	float noise = 0.0f;
 	bool wantList = false, wantLag = false, wantComet = false, wantCapacity = false;
 	bool wantBurn = false, wantPassthrough = false, wantBench = false, wantPipe = false;
+	bool wantRepeats = false, wantConstruct = false, wantGLState = false, wantAlpha = false;
+	bool wantFieldMode = false;
 	std::vector< std::string > settings;
 
 	for( int i = 1; i < argc; ++i )
@@ -1750,6 +2736,25 @@ int main( int argc, char** argv )
 			wantPassthrough = true;
 		else if( argument == "--bench" )
 			wantBench = true;
+		else if( argument == "--repeats" )
+			wantRepeats = true;
+		else if( argument == "--construct" )
+			wantConstruct = true;
+		else if( argument == "--glstate" )
+			wantGLState = true;
+		else if( argument == "--alpha" )
+			wantAlpha = true;
+		else if( argument == "--fieldmode" )
+			wantFieldMode = true;
+		else if( argument == "--repeat" && hasNext )
+		{
+			gRepeat = std::atoi( argv[ ++i ] );
+			if( gRepeat < 1 )
+			{
+				std::fprintf( stderr, "--repeat wants a count of 1 or more\n" );
+				return 2;
+			}
+		}
 		else if( argument == "--pipe" )
 			wantPipe = true;
 		else
@@ -1806,6 +2811,16 @@ int main( int argc, char** argv )
 		result = runBurnCheck();
 	else if( wantPassthrough )
 		result = runPassthroughCheck();
+	else if( wantRepeats )
+		result = runRepeatsCheck();
+	else if( wantConstruct )
+		result = runConstructCheck();
+	else if( wantGLState )
+		result = runGLStateCheck();
+	else if( wantAlpha )
+		result = runAlphaCheck();
+	else if( wantFieldMode )
+		result = runFieldModeCheck();
 	else if( wantBench )
 		result = runBench( frames, settings );
 	else

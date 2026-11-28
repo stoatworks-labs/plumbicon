@@ -42,6 +42,20 @@
 #                fields, at two rasters
 #   passthrough  a beam above capacity is the identity, to the tolerance the
 #                GLSL spec's accuracy for pow allows and not to one ULP
+#   repeats      an instant drawn twice or three times -- Resolume draws
+#                every one for the preview, the output and thumbnails -- is
+#                the same picture, bitwise, as drawn once; a stopped clock
+#                and a host with no clock still run a field a draw
+#   construct    the constructor takes microseconds and makes no folder; the
+#                log is made at InitGL, through a path with a quote in it
+#   glstate      the host's GL state comes back after every kind of frame,
+#                and a host that left blending on gets the same picture
+#   alpha        a tail over a transparent area carries coverage, a hole the
+#                clip never lit stays (0,0,0,0) with noise and dark current
+#                on, and an antialiased edge keeps its colour through gamma
+#   fieldmode    switching Field Mode keeps the target, burn and all
+#   x3           lag, comet and burn again with every instant drawn three
+#                times, and a rendered picture compared byte for byte
 #   sweep        no control is silently dead. A GLSL uniform whose name does
 #                not match the C++ is ignored without a word, so this is the
 #                only thing standing between a typo and a shipped slider that
@@ -236,6 +250,53 @@ for check in lag comet capacity burn passthrough; do
 	fi
 done
 
+step "the host: repeats, construction, GL state, alpha, Field Mode"
+for check in repeats construct glstate alpha fieldmode; do
+	log="/tmp/plumbicon-$check.log"
+	if "$TEST" "--$check" >"$log" 2>&1; then
+		pass "pbtest --$check"
+		sed -n '1,3p;$p' "$log" | sed 's/^/        /'
+	else
+		fail "pbtest --$check -- see $log"
+		tail -14 "$log"
+	fi
+done
+
+#---------------------------------------------------------------------------
+# Every instant drawn three times, which is how Resolume draws it.
+#
+# The target counts FIELDS, so a repeat draw that ran one would run the lag
+# three times too fast -- and every check above would still pass, because a
+# harness draws each instant once. These are the same closed forms with every
+# instant drawn three times at the same host time, and then a rendered
+# picture, byte for byte, once against three times.
+#---------------------------------------------------------------------------
+step "x3: every instant drawn three times, as Resolume draws it"
+for check in lag comet burn; do
+	log="/tmp/plumbicon-$check-x3.log"
+	if "$TEST" "--$check" --repeat 3 >"$log" 2>&1; then
+		pass "pbtest --$check --repeat 3"
+	else
+		fail "pbtest --$check --repeat 3 -- see $log"
+		tail -14 "$log"
+	fi
+done
+x3_compare() {
+	local label="$1"
+	shift
+	"$TEST" --size 320x180 --frames 45 "$@" --out /tmp/plumbicon-x1.png >/dev/null 2>&1
+	"$TEST" --size 320x180 --frames 45 "$@" --repeat 3 --out /tmp/plumbicon-x3.png >/dev/null 2>&1
+	if [ -s /tmp/plumbicon-x1.png ] && cmp -s /tmp/plumbicon-x1.png /tmp/plumbicon-x3.png; then
+		pass "$label: 45 instants drawn once and three times, byte for byte"
+	else
+		fail "$label: drawing each instant three times changes the picture"
+	fi
+	rm -f /tmp/plumbicon-x1.png /tmp/plumbicon-x3.png
+}
+x3_compare "Plumbicon" --set "Type=1"
+x3_compare "Vidicon, Two Fields" --set "Type=2" --set "Field Mode=1" --set "Noise=0.6"
+x3_compare "Image Orthicon" --set "Type=4" --set "Noise=0.4"
+
 step "sweep: no control silently dead"
 if python3 tools/sweep.py --binary "$TEST" >/tmp/plumbicon-sweep.log 2>&1; then
 	pass "$(tail -1 /tmp/plumbicon-sweep.log)"
@@ -312,6 +373,22 @@ if [ "$(uname)" = "Darwin" ] && [ -d "$BUNDLE" ]; then
 	else
 		printf '   skipped: oxbow not built at %s\n' "$OXBOW"
 	fi
+fi
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
 fi
 
 printf '\n'

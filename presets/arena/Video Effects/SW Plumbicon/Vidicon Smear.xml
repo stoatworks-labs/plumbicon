@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Vidicon Smear" uniqueId="PB01" className="SW Plumbicon">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <RenderPass name="SW Plumbicon" type="DryWetEffect" uniqueTypeId="PB01" uniqueId="1423942782615" baseType="DryWetEffect">
+    <Params name="Params">
+    </Params>
+    <RenderPass name="SW Plumbicon" type="FFGLEffect" uniqueTypeId="PB01" uniqueId="1474988757734" baseType="Effect" dwType="Effect">
+      <Params name="Params">
+        <ParamChoice name="Type" T="FLOAT" default="1" value="2" storeChoices="0"/>
+        <ParamRange name="Sensitivity" T="DOUBLE" default="0.3400000035762787" value="0.34">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Target Capacity" T="DOUBLE" default="0.44999998807907104" value="0.95">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Beam Current" T="DOUBLE" default="0.7699999809265137" value="0.77">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Transfer Gamma" T="DOUBLE" default="0.5" value="0.15">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Dark Current" T="DOUBLE" default="0.05000000074505806" value="0.55">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Lag Amount" T="DOUBLE" default="0.2199999988079071" value="0.46">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Recovery" T="DOUBLE" default="0.15000000596046448" value="0.05">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamChoice name="Field Mode" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamRange name="Burn Rate" T="DOUBLE" default="0.11999999731779099" value="0.62">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Burn Recovery" T="DOUBLE" default="0.550000011920929" value="0.22">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Burn Depth" T="DOUBLE" default="0.18000000715255737" value="0.75">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Halation" T="DOUBLE" default="0.3499999940395355" value="0.45">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Halation Radius" T="DOUBLE" default="0.4000000059604645" value="0.45">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Bloom Threshold" T="DOUBLE" default="0.3499999940395355" value="0.3">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Halo" T="DOUBLE" default="0" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Monochrome" T="DOUBLE" default="0" value="0">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+        <ParamRange name="Noise" T="DOUBLE" default="0.18000000715255737" value="0.3">
+          <PhaseSourceStatic name="PhaseSourceStatic"/>
+        </ParamRange>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="PB01"/>
+    </RenderPass>
+  </RenderPass>
+</Preset>

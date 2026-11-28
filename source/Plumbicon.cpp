@@ -1,5 +1,6 @@
 #include "Plumbicon.h"
 
+#include "ArenaPresets.h"
 #include "Controls.h"
 #include "Diag.h"
 #include "Shaders.h"
@@ -64,9 +65,126 @@ bool nameLess( const char* a, const char* b )
 	}
 	return *b != '\0';
 }
+
+/// Closer than this to the last field's host time is the same instant drawn
+/// again, not a new one: Resolume draws each instant for the preview, the
+/// output and thumbnails, restating the same time each draw. Half a
+/// millisecond is 2000 fps if the host speaks seconds; if it speaks
+/// milliseconds, as Resolume does, it is half a microsecond -- and a repeat is
+/// still caught, because a repeat is the SAME number. No unit is decided.
+constexpr double kRepeatSeconds = 0.0005;
+
+/// More repeats in a row than any host draws one instant for. Past this the
+/// clock is stuck -- a host that never advances it, or one paused while the
+/// picture still moves -- and every draw runs a field again, as it did before
+/// repeats were detected at all.
+constexpr int kMaxRepeats = 8;
+
+/// Texture units ProcessOpenGL binds: the composite reads five.
+constexpr int kUnitsUsed = 5;
+
+/**
+	The host's GL state, taken on the way in and put back on the way out.
+
+	A plugin shares the host's context, and whatever it leaves changed is
+	changed for everything the host draws next. Every ffglex Scoped* binding
+	CLEARS to 0 on exit rather than restoring, and interleaved
+	activation/binding scopes are only right for two units: the composite
+	binds five, so the exits ran in an order that unbound unit 0 four times
+	and left this plugin's state, held and halation textures bound on units 1,
+	2 and 3. The program, the vertex array and the active unit came back as 0
+	whatever the host had, and an allocating frame left the clear colour at
+	transparent black.
+
+	Blending is switched OFF for the duration. Every pass here is a plain
+	write: a host that left blending on would otherwise blend this field's
+	charge into a stale ping-pong buffer, which is a corrupted charge store
+	rather than a look. Put back on the way out.
+*/
+class HostGLState
+{
+public:
+	HostGLState()
+	{
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeUnit );
+		for( int i = 0; i < kUnitsUsed; ++i )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + i ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &units[ i ] );
+		}
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &vertexArray );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &arrayBuffer );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFBO );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFBO );
+		glGetIntegerv( GL_VIEWPORT, viewport );
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, clearColour );
+
+		blend = glIsEnabled( GL_BLEND );
+		if( blend )
+			glDisable( GL_BLEND );
+
+		//Everything from here on -- including the texture an allocation
+		//binds while it sizes itself -- lands on a unit saved above, rather
+		//than on whichever unit the host happened to leave active.
+		glActiveTexture( GL_TEXTURE0 );
+	}
+
+	~HostGLState()
+	{
+		if( blend )
+			glEnable( GL_BLEND );
+		glClearColor( clearColour[ 0 ], clearColour[ 1 ], clearColour[ 2 ], clearColour[ 3 ] );
+		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFBO ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFBO ) );
+		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
+		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+		for( int i = 0; i < kUnitsUsed; ++i )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + i ) );
+			glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( units[ i ] ) );
+		}
+		glActiveTexture( static_cast< GLenum >( activeUnit ) );
+	}
+
+	HostGLState( const HostGLState& )            = delete;
+	HostGLState& operator=( const HostGLState& ) = delete;
+
+	/// The host's viewport, which the composite draws into.
+	const GLint* Viewport() const
+	{
+		return viewport;
+	}
+
+private:
+	GLint activeUnit          = GL_TEXTURE0;
+	GLint units[ kUnitsUsed ] = {};
+	GLint program             = 0;
+	GLint vertexArray         = 0;
+	GLint arrayBuffer         = 0;
+	GLint drawFBO             = 0;
+	GLint readFBO             = 0;
+	GLint viewport[ 4 ]       = {};
+	GLfloat clearColour[ 4 ]  = {};
+	GLboolean blend           = GL_FALSE;
+};
 } // namespace
 
 constexpr unsigned int Plumbicon::kTubeParamIDs[ tubes::kParamCount ];
+
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	plumbicon::diag::init();
+	plumbicon::diag::info( message );
+}
+} // namespace
 
 //---------------------------------------------------------------------------
 Plumbicon::Plumbicon()
@@ -213,7 +331,14 @@ Plumbicon::Plumbicon()
 
 	FFGLLog::LogToHost( "Created Plumbicon effect" );
 
-	diag::init();
+	//No diag::init() here: it makes the log folder and writes a line, and a
+	//constructor must take microseconds. It runs at the top of InitGL.
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process, at Arena's plugin scan
+	// (the one constructor that has no instance being torn down beside it),
+	// and nothing outside Resolume. Its one log line opens the log early.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
@@ -246,6 +371,14 @@ const unsigned int* Plumbicon::TubeParamIDsForTest( int& count )
 //---------------------------------------------------------------------------
 FFResult Plumbicon::InitGL( const FFGLViewportStruct* vp )
 {
+	//Compiling and building the quad bind a program, a vertex array and a
+	//buffer through Scoped* helpers that clear to 0 rather than restoring.
+	HostGLState hostState;
+
+	//The log is opened here and not in the constructor -- see Diag.h.
+	//Idempotent: once per process.
+	diag::init();
+
 	//The GL strings first, and unconditionally: when a shader will not
 	//compile it is almost always the driver or the GL version, and knowing
 	//which machine reported what is most of the diagnosis.
@@ -298,11 +431,14 @@ FFResult Plumbicon::InitGL( const FFGLViewportStruct* vp )
 		return FF_FAIL;
 	}
 
-	current     = 0;
-	fieldIndex  = 0;
-	stateWidth  = 0;
-	stateHeight = 0;
-	heldReady   = false;
+	current            = 0;
+	fieldIndex         = 0;
+	stateWidth         = 0;
+	stateHeight        = 0;
+	heldReady          = false;
+	lastFieldTwoFields = false;
+	lastTimeValid      = false;
+	repeatRun          = 0;
 
 	diag::info( "initialised" );
 
@@ -323,6 +459,10 @@ bool Plumbicon::EnsureBuffers( int pictureWidth, int pictureHeight, bool wantHel
 		&& state[ 1 ].Ensure( pictureWidth, pictureHeight, GL_RGBA32F, PassBuffer::Sampling::Nearest );
 	if( !ok )
 		return false;
+
+	//Entering Two Fields. The held pair is new -- Ensure() clears a new
+	//buffer -- and wants seeding with the picture; see below.
+	const bool heldIsNew = wantHeld && !heldReady;
 
 	if( wantHeld )
 	{
@@ -351,8 +491,14 @@ bool Plumbicon::EnsureBuffers( int pictureWidth, int pictureHeight, bool wantHel
 	    || !wide.Ensure( bloomWidth, bloomHeight, GL_RGBA16F, PassBuffer::Sampling::Linear ) )
 		return false;
 
+	//A RESIZE empties the target, and nothing else does. Switching Field Mode
+	//used to as well -- entering Two Fields cleared the state buffers along
+	//with the new held pair -- so a burn-in built over minutes, and whatever
+	//lag was in flight, vanished the moment an operator tried the other scan.
+	//The charge store does not care how it is being scanned.
 	const bool resized = pictureWidth != stateWidth || pictureHeight != stateHeight;
-	if( resized || ( wantHeld && !heldReady ) )
+	seedHeldPending    = heldIsNew && !resized;
+	if( resized )
 	{
 		//PassBuffer::Ensure() reuses a buffer that already matches and cannot
 		//tell us whether it reallocated, so the size is tracked here. A
@@ -372,10 +518,11 @@ bool Plumbicon::EnsureBuffers( int pictureWidth, int pictureHeight, bool wantHel
 		narrow.Clear();
 		wide.Clear();
 
-		current     = 0;
-		fieldIndex  = 0;
-		stateWidth  = pictureWidth;
-		stateHeight = pictureHeight;
+		current            = 0;
+		fieldIndex         = 0;
+		lastFieldTwoFields = false;
+		stateWidth         = pictureWidth;
+		stateHeight        = pictureHeight;
 
 		diag::info( "target rebuilt: " + std::to_string( pictureWidth ) + "x"
 		            + std::to_string( pictureHeight ) + " = "
@@ -385,8 +532,39 @@ bool Plumbicon::EnsureBuffers( int pictureWidth, int pictureHeight, bool wantHel
 		            + " MB of state" );
 	}
 
+	else if( heldIsNew )
+		diag::info( "Two Fields: held signal allocated, "
+		            + std::to_string( ( static_cast< long long >( pictureWidth ) * pictureHeight * 16 * 2 )
+		                              / ( 1024 * 1024 ) )
+		            + " MB more; the target and its burn are kept" );
+
 	heldReady = wantHeld;
 	return true;
+}
+
+//---------------------------------------------------------------------------
+void Plumbicon::SeedHeld( float beam )
+{
+	//The held pass with a parity of -1, which reads EVERY line: exactly the
+	//signal the last Frame-mode field showed. Written to held[ current ],
+	//which is what the first Two Fields field reads for the lines its beam
+	//does not visit. The other held buffer is bound as the HeldTexture only
+	//so the pass does not sample the texture it is drawing into; at parity
+	//-1 it is never used.
+	ScopedFBOBinding fbo( held[ current ].GetGLID(), ScopedFBOBinding::RB_REVERT );
+	held[ current ].ResizeViewPort();
+	ScopedShaderBinding shader( heldShader.GetGLID() );
+
+	ScopedSamplerActivation sampler0( 0 );
+	Scoped2DTextureBinding stateTexture( state[ current ].TextureID() );
+	ScopedSamplerActivation sampler1( 1 );
+	Scoped2DTextureBinding heldTexture( held[ 1 - current ].TextureID() );
+
+	heldShader.Set( "StateTexture", 0 );
+	heldShader.Set( "HeldTexture", 1 );
+	heldShader.Set( "Beam", beam );
+	glUniform1i( glGetUniformLocation( heldShader.GetGLID(), "FieldParity" ), -1 );
+	quad.Draw();
 }
 
 //---------------------------------------------------------------------------
@@ -402,17 +580,59 @@ FFResult Plumbicon::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int pictureWidth  = static_cast< int >( picture.Width );
 	const int pictureHeight = static_cast< int >( picture.Height );
 
-	//The host's viewport, read before anything of ours changes it.
+	//The host's GL state, read before anything of ours changes it and put
+	//back whichever way this returns. See HostGLState.
 	//
-	//`ScopedFBOBinding` restores the framebuffer binding and ONLY that (SDK
-	//b1afaf9, FFGLScopedFBOBinding.cpp). So every pass's ResizeViewPort()
-	//leaks out into the pass after it, and the composite -- which draws to
-	//the host's own framebuffer and so has no buffer of its own to size
-	//itself from -- inherits whatever the last pass left. Here that would be
-	//the quarter-size bloom buffer, and the effect would render into the
-	//bottom-left quarter of the frame with the rest left transparent.
-	GLint hostViewport[ 4 ] = { 0, 0, 0, 0 };
-	glGetIntegerv( GL_VIEWPORT, hostViewport );
+	//The viewport in particular: `ScopedFBOBinding` restores the framebuffer
+	//binding and ONLY that (SDK b1afaf9, FFGLScopedFBOBinding.cpp). So every
+	//pass's ResizeViewPort() leaks out into the pass after it, and the
+	//composite -- which draws to the host's own framebuffer and so has no
+	//buffer of its own to size itself from -- inherits whatever the last pass
+	//left. Here that would be the quarter-size bloom buffer, and the effect
+	//would render into the bottom-left quarter of the frame with the rest
+	//left transparent.
+	HostGLState hostState;
+	const GLint* hostViewport = hostState.Viewport();
+
+	//---------------------------------------------------------------------
+	// A new instant, or the same one drawn again?
+	//
+	// Resolume draws each instant for the preview, the output and the
+	// thumbnails, restating the same time each draw. The target counts
+	// FIELDS, so a repeat that ran a field would run the lag two or three
+	// times too fast -- tails two or three times too short, burn-in two or
+	// three times too quick -- in exactly the host this is for. A repeat
+	// re-shows the field the target already has: the optics and the
+	// composite run, the target and the held signal do not, and the picture
+	// is the same bytes.
+	//
+	// Only a short run of repeats, though: see kMaxRepeats. A host that never
+	// calls SetTime gets a field per draw, as before.
+	//---------------------------------------------------------------------
+	bool repeated = false;
+	if( clockSeen && lastTimeValid )
+	{
+		const double step = hostTime - lastHostTime;
+		if( step >= 0.0 && step < kRepeatSeconds )
+			repeated = ++repeatRun <= kMaxRepeats;
+		else
+			repeatRun = 0;
+	}
+
+	//Not moved on a repeat, so a run of them cannot creep forward into
+	//looking like a new instant.
+	if( !repeated )
+	{
+		lastHostTime  = hostTime;
+		lastTimeValid = clockSeen;
+	}
+
+	if( repeated && !repeatsLogged )
+	{
+		repeatsLogged = true;
+		diag::info( "the host draws an instant more than once (time " + std::to_string( hostTime )
+		            + "); a repeat re-shows the field instead of running another" );
+	}
 
 	//---------------------------------------------------------------------
 	// What the controls say, with the tube type applied.
@@ -469,76 +689,100 @@ FFResult Plumbicon::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		return FF_FAIL;
 	}
 
-	const int next = 1 - current;
+	//Just switched to Two Fields on a target that is being kept: the lines
+	//the first Two Fields field does not visit show what the last Frame
+	//field showed, rather than black.
+	if( seedHeldPending )
+	{
+		seedHeldPending = false;
+		SeedHeld( beam );
+	}
 
-	//The field's parity, and the previous field's. In Frame mode both are -1,
-	//which the shader reads as "every line".
-	const int fieldParity = twoFields ? static_cast< int >( fieldIndex & 1u ) : -1;
-	const int prevParity  = twoFields ? static_cast< int >( ( fieldIndex + 1u ) & 1u ) : -1;
+	//A target emptied since the last field has no field to re-show, so the
+	//first draw after a clear always runs one.
+	const bool newField = !repeated || fieldIndex == 0;
 
 	const FFGLTexCoords maxCoords = GetMaxGLTexCoords( picture );
 	const float halfTexelX        = 0.5f / static_cast< float >( pictureWidth );
 	const float halfTexelY        = 0.5f / static_cast< float >( pictureHeight );
 
-	//---------------------------------------------------------------------
-	// 1. The target. One field: light in, charge stored, beam to come.
-	//---------------------------------------------------------------------
+	if( newField )
 	{
-		ScopedFBOBinding fbo( state[ next ].GetGLID(), ScopedFBOBinding::RB_REVERT );
-		state[ next ].ResizeViewPort();
-		ScopedShaderBinding shader( targetShader.GetGLID() );
+		const int next = 1 - current;
 
-		ScopedSamplerActivation sampler0( 0 );
-		Scoped2DTextureBinding sourceTexture( picture.Handle );
-		ScopedSamplerActivation sampler1( 1 );
-		Scoped2DTextureBinding stateTexture( state[ current ].TextureID() );
+		//The field's parity, and the parity of the beam pass this field
+		//undoes. In Frame mode both are -1, which the shader reads as "every
+		//line"; so is the undone pass on the first Two Fields field after a
+		//Frame one, because that field's beam read every line.
+		const int fieldParity = twoFields ? static_cast< int >( fieldIndex & 1u ) : -1;
+		const int prevParity  = twoFields && lastFieldTwoFields
+		                            ? static_cast< int >( ( fieldIndex + 1u ) & 1u )
+		                            : -1;
 
-		targetShader.Set( "InputTexture", 0 );
-		targetShader.Set( "StateTexture", 1 );
-		targetShader.Set( "MaxUV", maxCoords.s, maxCoords.t );
-		targetShader.Set( "HalfTexel", halfTexelX, halfTexelY );
-		targetShader.Set( "PhotoGain", photoGain );
-		targetShader.Set( "Gamma", gamma );
-		targetShader.Set( "DarkCurrent", dark );
-		targetShader.Set( "Capacity", capacity );
-		targetShader.Set( "Beam", beam );
-		targetShader.Set( "Leak", leak );
-		targetShader.Set( "BurnRise", burnRise );
-		targetShader.Set( "BurnFall", burnFall );
-		targetShader.Set( "BurnDepth", burnDepth );
-		glUniform1i( glGetUniformLocation( targetShader.GetGLID(), "PrevParity" ), prevParity );
-		quad.Draw();
-	}
+		//-----------------------------------------------------------------
+		// 1. The target. One field: light in, charge stored, beam to come.
+		//-----------------------------------------------------------------
+		{
+			ScopedFBOBinding fbo( state[ next ].GetGLID(), ScopedFBOBinding::RB_REVERT );
+			state[ next ].ResizeViewPort();
+			ScopedShaderBinding shader( targetShader.GetGLID() );
 
-	//---------------------------------------------------------------------
-	// 2. The held signal. Two Fields only -- in Frame mode the beam visits
-	//    every line every field, so the signal is min( charge, beam ) and
-	//    there is nothing to hold.
-	//---------------------------------------------------------------------
-	if( twoFields )
-	{
-		ScopedFBOBinding fbo( held[ next ].GetGLID(), ScopedFBOBinding::RB_REVERT );
-		held[ next ].ResizeViewPort();
-		ScopedShaderBinding shader( heldShader.GetGLID() );
+			ScopedSamplerActivation sampler0( 0 );
+			Scoped2DTextureBinding sourceTexture( picture.Handle );
+			ScopedSamplerActivation sampler1( 1 );
+			Scoped2DTextureBinding stateTexture( state[ current ].TextureID() );
 
-		ScopedSamplerActivation sampler0( 0 );
-		Scoped2DTextureBinding stateTexture( state[ next ].TextureID() );
-		ScopedSamplerActivation sampler1( 1 );
-		Scoped2DTextureBinding heldTexture( held[ current ].TextureID() );
+			targetShader.Set( "InputTexture", 0 );
+			targetShader.Set( "StateTexture", 1 );
+			targetShader.Set( "MaxUV", maxCoords.s, maxCoords.t );
+			targetShader.Set( "HalfTexel", halfTexelX, halfTexelY );
+			targetShader.Set( "PhotoGain", photoGain );
+			targetShader.Set( "Gamma", gamma );
+			targetShader.Set( "DarkCurrent", dark );
+			targetShader.Set( "Capacity", capacity );
+			targetShader.Set( "Beam", beam );
+			targetShader.Set( "Leak", leak );
+			targetShader.Set( "BurnRise", burnRise );
+			targetShader.Set( "BurnFall", burnFall );
+			targetShader.Set( "BurnDepth", burnDepth );
+			glUniform1i( glGetUniformLocation( targetShader.GetGLID(), "PrevParity" ), prevParity );
+			quad.Draw();
+		}
 
-		heldShader.Set( "StateTexture", 0 );
-		heldShader.Set( "HeldTexture", 1 );
-		heldShader.Set( "Beam", beam );
-		glUniform1i( glGetUniformLocation( heldShader.GetGLID(), "FieldParity" ), fieldParity );
-		quad.Draw();
+		//-----------------------------------------------------------------
+		// 2. The held signal. Two Fields only -- in Frame mode the beam
+		//    visits every line every field, so the signal is
+		//    min( charge, beam ) and there is nothing to hold.
+		//-----------------------------------------------------------------
+		if( twoFields )
+		{
+			ScopedFBOBinding fbo( held[ next ].GetGLID(), ScopedFBOBinding::RB_REVERT );
+			held[ next ].ResizeViewPort();
+			ScopedShaderBinding shader( heldShader.GetGLID() );
+
+			ScopedSamplerActivation sampler0( 0 );
+			Scoped2DTextureBinding stateTexture( state[ next ].TextureID() );
+			ScopedSamplerActivation sampler1( 1 );
+			Scoped2DTextureBinding heldTexture( held[ current ].TextureID() );
+
+			heldShader.Set( "StateTexture", 0 );
+			heldShader.Set( "HeldTexture", 1 );
+			heldShader.Set( "Beam", beam );
+			glUniform1i( glGetUniformLocation( heldShader.GetGLID(), "FieldParity" ), fieldParity );
+			quad.Draw();
+		}
+
+		current            = next;
+		lastFieldTwoFields = twoFields;
+		++fieldIndex;
 	}
 
 	//In Frame mode the held sampler is pointed at the state buffer. It is
 	//never read -- UseHeld is zero -- but a sampler bound to texture 0 logs
 	//"unit 0 is unloadable and bound to sampler type (Float)" once per
 	//instance, from a plugin that is working perfectly.
-	const GLuint signalState = state[ next ].TextureID();
-	const GLuint signalHeld  = twoFields ? held[ next ].TextureID() : signalState;
+	const GLuint signalState = state[ current ].TextureID();
+	const GLuint signalHeld  = twoFields ? held[ current ].TextureID() : signalState;
 	const int useHeld        = twoFields ? 1 : 0;
 
 	//---------------------------------------------------------------------
@@ -639,16 +883,15 @@ FFResult Plumbicon::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		compositeShader.Set( "NoiseAmount", noise );
 		compositeShader.Set( "MixAmount", Effective( PT_MIX ) );
 		glUniform1i( glGetUniformLocation( compositeShader.GetGLID(), "UseHeld" ), useHeld );
-		glUniform1ui( glGetUniformLocation( compositeShader.GetGLID(), "FieldIndex" ), fieldIndex );
+		//The field on screen, which is the one just run -- or, on a repeat,
+		//the one run for this instant already, so its noise is the same too.
+		glUniform1ui( glGetUniformLocation( compositeShader.GetGLID(), "FieldIndex" ), fieldIndex - 1u );
 		quad.Draw();
 	}
 
-	current = next;
-	++fieldIndex;
-
-	if( ++clockFrames == 60 )
+	if( newField && ++clockFrames == 60 )
 		diag::info( "60 fields rendered; host clock raw=" + std::to_string( hostTime )
-		            + " (unused: the model counts fields, not seconds)" );
+		            + " (read only to tell a repeat draw from a new instant)" );
 
 	return FF_SUCCESS;
 }
@@ -672,11 +915,15 @@ FFResult Plumbicon::DeInitGL()
 	narrow.Destroy();
 	wide.Destroy();
 
-	stateWidth  = 0;
-	stateHeight = 0;
-	current     = 0;
-	fieldIndex  = 0;
-	heldReady   = false;
+	stateWidth         = 0;
+	stateHeight        = 0;
+	current            = 0;
+	fieldIndex         = 0;
+	heldReady          = false;
+	lastFieldTwoFields = false;
+	seedHeldPending    = false;
+	lastTimeValid      = false;
+	repeatRun          = 0;
 
 	return FF_SUCCESS;
 }
@@ -731,6 +978,7 @@ FFResult Plumbicon::SetTextParameter( unsigned int index, const char* value )
 
 FFResult Plumbicon::SetTime( double time )
 {
-	hostTime = time;
+	hostTime  = time;
+	clockSeen = true;
 	return FF_SUCCESS;
 }

@@ -1,0 +1,170 @@
+{
+  "SW Plumbicon": {
+    "uid": "PB01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0,
+        "drywet": true
+      },
+      {
+        "name": "Type",
+        "type": "choice",
+        "options": [
+          "Custom",
+          "Image Orthicon",
+          "Plumbicon",
+          "Saticon",
+          "Vidicon"
+        ],
+        "default": "Plumbicon",
+        "values": [
+          0.0,
+          4.0,
+          1.0,
+          3.0,
+          2.0
+        ],
+        "default_value": 1.0
+      },
+      {
+        "name": "Sensitivity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3400000035762787
+      },
+      {
+        "name": "Target Capacity",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.44999998807907104
+      },
+      {
+        "name": "Beam Current",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.7699999809265137
+      },
+      {
+        "name": "Transfer Gamma",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Dark Current",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.05000000074505806
+      },
+      {
+        "name": "Lag Amount",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.2199999988079071
+      },
+      {
+        "name": "Recovery",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.15000000596046448
+      },
+      {
+        "name": "Field Mode",
+        "type": "choice",
+        "options": [
+          "Frame",
+          "Two Fields"
+        ],
+        "default": "Frame",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Burn Rate",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.11999999731779099
+      },
+      {
+        "name": "Burn Recovery",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.550000011920929
+      },
+      {
+        "name": "Burn Depth",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.18000000715255737
+      },
+      {
+        "name": "Halation",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3499999940395355
+      },
+      {
+        "name": "Halation Radius",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.4000000059604645
+      },
+      {
+        "name": "Bloom Threshold",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.3499999940395355
+      },
+      {
+        "name": "Halo",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Monochrome",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Noise",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.18000000715255737
+      },
+      {
+        "name": "Mix",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      }
+    ]
+  }
+}

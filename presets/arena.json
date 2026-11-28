@@ -1,0 +1,150 @@
+{
+  "SW Plumbicon": {
+    "kind": "effect",
+    "uid": "PB01",
+    "keep": [
+      "Opacity",
+      "Mix"
+    ],
+    "presets": [
+      {
+        "name": "Studio Plumbicon",
+        "params": {
+          "Type": "Plumbicon",
+          "Sensitivity": 0.3,
+          "Target Capacity": 0.45,
+          "Beam Current": 0.77,
+          "Transfer Gamma": 0.5,
+          "Dark Current": 0.05,
+          "Lag Amount": 0.22,
+          "Recovery": 0.15,
+          "Field Mode": "Frame",
+          "Burn Rate": 0.12,
+          "Burn Recovery": 0.55,
+          "Burn Depth": 0.18,
+          "Halation": 0.3,
+          "Halation Radius": 0.4,
+          "Bloom Threshold": 0.4,
+          "Halo": 0.0,
+          "Monochrome": 0.0,
+          "Noise": 0.12
+        }
+      },
+      {
+        "name": "Stage Lights",
+        "params": {
+          "Type": "Plumbicon",
+          "Sensitivity": 0.55,
+          "Target Capacity": 0.45,
+          "Beam Current": 0.66,
+          "Transfer Gamma": 0.5,
+          "Dark Current": 0.05,
+          "Lag Amount": 0.22,
+          "Recovery": 0.05,
+          "Field Mode": "Frame",
+          "Burn Rate": 0.12,
+          "Burn Recovery": 0.55,
+          "Burn Depth": 0.18,
+          "Halation": 0.55,
+          "Halation Radius": 0.45,
+          "Bloom Threshold": 0.3,
+          "Halo": 0.0,
+          "Monochrome": 0.0,
+          "Noise": 0.15
+        }
+      },
+      {
+        "name": "Saticon News",
+        "params": {
+          "Type": "Saticon",
+          "Sensitivity": 0.32,
+          "Target Capacity": 0.7,
+          "Beam Current": 0.77,
+          "Transfer Gamma": 0.3,
+          "Dark Current": 0.25,
+          "Lag Amount": 0.34,
+          "Recovery": 0.15,
+          "Field Mode": "Frame",
+          "Burn Rate": 0.35,
+          "Burn Recovery": 0.38,
+          "Burn Depth": 0.4,
+          "Halation": 0.3,
+          "Halation Radius": 0.35,
+          "Bloom Threshold": 0.4,
+          "Halo": 0.0,
+          "Monochrome": 0.0,
+          "Noise": 0.22
+        }
+      },
+      {
+        "name": "Vidicon Smear",
+        "params": {
+          "Type": "Vidicon",
+          "Sensitivity": 0.34,
+          "Target Capacity": 0.95,
+          "Beam Current": 0.77,
+          "Transfer Gamma": 0.15,
+          "Dark Current": 0.55,
+          "Lag Amount": 0.46,
+          "Recovery": 0.05,
+          "Field Mode": "Frame",
+          "Burn Rate": 0.62,
+          "Burn Recovery": 0.22,
+          "Burn Depth": 0.75,
+          "Halation": 0.45,
+          "Halation Radius": 0.45,
+          "Bloom Threshold": 0.3,
+          "Halo": 0.0,
+          "Monochrome": 0.0,
+          "Noise": 0.3
+        }
+      },
+      {
+        "name": "Orthicon 1950s",
+        "params": {
+          "Type": "Image Orthicon",
+          "Sensitivity": 0.36,
+          "Target Capacity": 0.9,
+          "Beam Current": 0.77,
+          "Transfer Gamma": 0.5,
+          "Dark Current": 0.3,
+          "Lag Amount": 0.38,
+          "Recovery": 0.15,
+          "Field Mode": "Frame",
+          "Burn Rate": 0.3,
+          "Burn Recovery": 0.45,
+          "Burn Depth": 0.3,
+          "Halation": 0.5,
+          "Halation Radius": 0.45,
+          "Bloom Threshold": 0.3,
+          "Halo": 0.75,
+          "Monochrome": 1.0,
+          "Noise": 0.35
+        }
+      },
+      {
+        "name": "Burnt-in CCTV",
+        "params": {
+          "Type": "Custom",
+          "Sensitivity": 0.18,
+          "Target Capacity": 0.95,
+          "Beam Current": 0.77,
+          "Transfer Gamma": 0.15,
+          "Dark Current": 0.6,
+          "Lag Amount": 0.46,
+          "Recovery": 0.05,
+          "Field Mode": "Two Fields",
+          "Burn Rate": 0.8,
+          "Burn Recovery": 0.25,
+          "Burn Depth": 0.85,
+          "Halation": 0.4,
+          "Halation Radius": 0.4,
+          "Bloom Threshold": 0.35,
+          "Halo": 0.0,
+          "Monochrome": 1.0,
+          "Noise": 0.45
+        }
+      }
+    ]
+  }
+}

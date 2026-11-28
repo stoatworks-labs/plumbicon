@@ -79,7 +79,8 @@ float beamOnLine( float beam, int parity, float fragY )
 // `prevCharge` is what the target held at the END of the previous field,
 // before that field's beam pass. `prevBeam` is the beam current that pass
 // actually applied to THIS line, which is zero in Two Fields mode on the
-// lines it did not visit.
+// lines it did not visit. `light` is the host's picture, PREMULTIPLIED, and
+// `coverage` is its alpha.
 //=========================================================================
 struct Target
 {
@@ -87,7 +88,7 @@ struct Target
 	float burn; ///< the slow accumulator, 0..1
 };
 
-Target targetField( vec3 prevCharge, float prevBurn, float prevBeam, vec3 light,
+Target targetField( vec3 prevCharge, float prevBurn, float prevBeam, vec3 light, float coverage,
                     float photoGain, float gamma, float dark, float capacity,
                     float leak, float burnRise, float burnFall, float burnDepth )
 {
@@ -103,9 +104,19 @@ Target targetField( vec3 prevCharge, float prevBurn, float prevBeam, vec3 light,
 	residue -= residue * leak;
 
 	//--- photoconversion ------------------------------------------------
-	vec3 lit   = pow( max( light, vec3( 0.0 ) ), vec3( gamma ) );
+	//The transfer characteristic is a curve on the COLOUR, and the light
+	//arrives premultiplied, so it is bent with the coverage taken out and the
+	//coverage put back after. pow() on the premultiplied value bends an
+	//antialiased edge differently from the interior: a bright fringe under a
+	//vidicon's 0.65, a dark one above 1.0. Dark current is part of this
+	//layer's picture, so it is premultiplied too -- a transparent area is not
+	//black, it is not there. At full coverage every one of those is a divide
+	//or a multiply by exactly 1.0, and changes nothing.
+	vec3 lit = coverage > 0.0
+	               ? pow( max( light / coverage, vec3( 0.0 ) ), vec3( gamma ) ) * coverage
+	               : pow( max( light, vec3( 0.0 ) ), vec3( gamma ) );
 	float sens = photoGain * ( 1.0 - burnDepth * prevBurn );
-	vec3 photo = sens * lit + vec3( dark );
+	vec3 photo = sens * lit + vec3( dark * coverage );
 
 	//The target cannot hold more than it can hold. This ONE CLAMP is why a
 	//highlight blocks up: past capacity, more light is not more charge, so
@@ -211,11 +222,11 @@ void main()
 	//integrates -- a dark fringe would charge the edge of the target less on
 	//every field and etch itself in.
 	vec2 picture = clamp( uv, HalfTexel, vec2( 1.0 ) - HalfTexel );
-	vec3 light   = texture( InputTexture, picture * MaxUV ).rgb;
+	vec4 light   = texture( InputTexture, picture * MaxUV );
 
 	Target t = targetField( state.rgb, state.a,
 	                        beamOnLine( Beam, PrevParity, gl_FragCoord.y ),
-	                        light,
+	                        light.rgb, light.a,
 	                        PhotoGain, Gamma, DarkCurrent, Capacity,
 	                        Leak, BurnRise, BurnFall, BurnDepth );
 
@@ -388,15 +399,29 @@ void main()
 
 	signal = mix( signal, vec3( dot( signal, kLuma ) ), Monochrome );
 
+	//The coverage the signal needs. The host's picture is premultiplied, and
+	//so is the signal: a comet tail or a halation left over a transparent
+	//area is light the target stored, and light with no coverage under it is
+	//ADDED to whatever the host composites below -- a ghost glowing through a
+	//hole the clip left. So the output carries the least coverage that holds
+	//its colour: the source's own, or the signal's brightest channel where
+	//that is more. Wherever the signal fits inside the source's coverage --
+	//every opaque pixel, all of a still clip -- that IS the source's alpha,
+	//and the mix below adds exactly zero to it.
+	float coverage = clamp( max( source.a, max( signal.r, max( signal.g, signal.b ) ) ), 0.0, 1.0 );
+
 	//Beam and preamp noise. Additive and level-independent, which is why it is
 	//the dark parts of a tube picture that look noisy -- the noise is the same
-	//everywhere and there is less picture under it.
+	//everywhere and there is less picture under it. Premultiplied like the
+	//rest of the picture: where there is no picture there is no noise either,
+	//rather than a speckle laid over the layers below.
 	uint seed = uint( gl_FragCoord.x ) * 1973u
 	          + uint( gl_FragCoord.y ) * 9277u
 	          + FieldIndex * 26699u;
-	signal += ( hash01( seed ) - 0.5 ) * NoiseAmount;
+	signal += ( hash01( seed ) - 0.5 ) * NoiseAmount * coverage;
 
-	fragColor = vec4( mix( source.rgb, signal, MixAmount ), source.a );
+	fragColor = vec4( mix( source.rgb, signal, MixAmount ),
+	                  source.a + ( coverage - source.a ) * MixAmount );
 }
 )";
 

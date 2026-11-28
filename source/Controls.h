@@ -6,8 +6,8 @@
 	------------------------------------------------------------ the time unit
 
 	**Everything in this plugin is measured in FIELDS, and one field is one
-	`ProcessOpenGL` call.** There is no `dt`, no seconds and no clock anywhere
-	in the charge model.
+	host instant.** There is no `dt`, no seconds and no clock anywhere in the
+	charge model.
 
 	That is not a shortcut, it is what the physics is quoted in. A camera
 	tube's lag is a *field* figure -- "third-field lag, 3%" is how a tube is
@@ -21,10 +21,14 @@
 	- the look depends on the composition's frame rate, because a field is a
 	  rendered frame. A 30 fps project holds a smear for twice as long in
 	  wall-clock terms as a 60 fps one. A real camera does exactly that.
-	- a host that renders the same composition frame twice (two outputs, a
-	  preview plus a record) advances the target twice. Nothing in FFGL lets a
-	  plugin with memory know that happened; afterglow has the same property
-	  and says so too.
+	- an instant is a host TIME, not a `ProcessOpenGL` call. Resolume draws
+	  every instant two or more times -- the preview, the output, thumbnails
+	  -- restating the same SetTime for each, and when a call was a field the
+	  lag and the comet tails came out two or three times too short there and
+	  the burn built two or three times too fast. A draw at the same time as
+	  the last re-shows the field the target already has (`Plumbicon.cpp`,
+	  `pbtest --repeats`). The host's clock is read for that and for nothing
+	  else, so its unit never has to be worked out.
 
 	The pay-off is that every number the harness checks is exact arithmetic on
 	uniforms it can read out of these functions, with no clock to calibrate and
