@@ -604,7 +604,7 @@ renderer, GL `4.1 Metal - 90.5`):**
   guard against Resolume's own draws, have not been watched there; the
   physics was compiled, rendered and measured offline against the real plugin
   class in a headless CGL context, plus one load through `oxbow`. On Windows,
-  WINDOWS_PENDING A CI build of v0.1.0 passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status). How the parameters
+  In Resolume Arena 7.27.1 on software rendering, v0.1.1 loads, draws and stays up, all 6 presets are listed and recall exactly, and every control the gate probes changes the picture except Recovery, which reads dead there (Burn Recovery is skipped for the same reason). That's the gate's blind spot, as at v0.1.0: it shows the plugin one still picture, and lag only leaves something for Recovery to act on when the picture moves; `tools/sweep.py` proves it live over 40 fields. A CI build of v0.1.0 passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status). How the parameters
   *present* — whether six groups and nineteen controls read sensibly in the
   inspector, whether an operator finds `Type` before they find `Sensitivity` —
   is still unjudged.

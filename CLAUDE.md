@@ -166,7 +166,7 @@ half-float's epsilon at 1.0, so in 16F it would never start.
   presets are listed and recall exactly. They were drawn on a still test card,
   so tails and burn on moving video have not been watched in Resolume; the
   physics is still proven offline against the real plugin class in a headless
-  GL context, plus one load through `oxbow`. On Windows, WINDOWS_PENDING A CI build of v0.1.0 passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status).
+  GL context, plus one load through `oxbow`. On Windows, In Resolume Arena 7.27.1 on software rendering, v0.1.1 loads, draws and stays up, all 6 presets are listed and recall exactly, and every control the gate probes changes the picture except Recovery, which reads dead there (Burn Recovery is skipped for the same reason). That's the gate's blind spot, as at v0.1.0: it shows the plugin one still picture, and lag only leaves something for Recovery to act on when the picture moves; `tools/sweep.py` proves it live over 40 fields. A CI build of v0.1.0 passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status).
 - The universal build has never run on an Intel Mac.
 - No OpenFX port. The Windows x64 DLL is compiled
   with MSVC by `release.yml` on GitHub; render cost figures are macOS-only.

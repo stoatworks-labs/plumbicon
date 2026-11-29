@@ -26,7 +26,7 @@ charge, seen from four angles.*
 > recalled there, but on a still picture: **its tails and burn on moving video haven't been
 > checked in Resolume yet.** The harness checks those, drawing every frame three times as
 > Resolume does.
-> On Windows, WINDOWS_PENDING A build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with
+> On Windows, In Resolume Arena 7.27.1 on software rendering, v0.1.1 loads, draws and stays up, all 6 presets are listed and recall exactly, and every control the gate probes changes the picture except Recovery, which reads dead there (Burn Recovery is skipped for the same reason). That's the gate's blind spot, as at v0.1.0: it shows the plugin one still picture, and lag only leaves something for Recovery to act on when the picture moves; `tools/sweep.py` proves it live over 40 fields. A build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with
 > every control matching what the plugin declares. That's on software rendering, so it says
 > nothing about a GPU. Two controls that only act on motion and over many fields, Recovery and
 > Burn Rate, couldn't be shown moving there on a still picture.
