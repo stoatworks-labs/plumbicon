@@ -4,7 +4,7 @@
 	How long a saturated highlight takes to discharge, how long the tail
 	behind a moving one is, and whether two differently over-exposed patches
 	come out the same are **facts with closed forms**, not matters of taste.
-	This harness drives the real plugin class in a headless CGL context and
+	This harness drives the real plugin class in a headless GL context and
 	compares what comes back against those forms.
 
 		pbtest --out /tmp/frame.png     a picture, on a moving test card
@@ -67,8 +67,12 @@
 #include "Plumbicon.h"
 #include "Tubes.h"
 
+#ifdef __APPLE__
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#else
+#include "EglContext.h"
+#endif
 #include <zlib.h>
 
 #include <algorithm>
@@ -338,6 +342,7 @@ void addNoise( std::vector< float >& card, int frame, float amount )
 //---------------------------------------------------------------------------
 // GL plumbing.
 //---------------------------------------------------------------------------
+#ifdef __APPLE__
 CGLContextObj createContext()
 {
 	//Accelerated first; fall back so the harness still runs somewhere without
@@ -373,6 +378,8 @@ CGLContextObj createContext()
 	CGLSetCurrentContext( context );
 	return context;
 }
+
+#endif
 
 /// A float source texture.
 ///
@@ -2596,6 +2603,9 @@ void usage()
 		"  --repeat N        draw every instant N times at the same host time, as Resolume\n"
 		"                    does (default 1). Applies to every check and to --out and --pipe\n"
 		"  --bench           time ProcessOpenGL at 720p, 1080p and 4K\n"
+#ifdef __linux__
+		"  --require-hardware  refuse software EGL devices (Linux)\n"
+#endif
 		"  --pipe            raw RGBA frames on stdin, raw RGBA frames on stdout\n"
 		"  --script PATH     parameter cues for --pipe: 'frame Name Value'\n"
 		"  --help\n"
@@ -2688,6 +2698,9 @@ int main( int argc, char** argv )
 	bool wantBurn = false, wantPassthrough = false, wantBench = false, wantPipe = false;
 	bool wantRepeats = false, wantConstruct = false, wantGLState = false, wantAlpha = false;
 	bool wantFieldMode = false;
+#ifdef __linux__
+	bool requireHardware = false;
+#endif
 	std::vector< std::string > settings;
 
 	for( int i = 1; i < argc; ++i )
@@ -2755,6 +2768,10 @@ int main( int argc, char** argv )
 				return 2;
 			}
 		}
+#ifdef __linux__
+		else if( argument == "--require-hardware" )
+			requireHardware = true;
+#endif
 		else if( argument == "--pipe" )
 			wantPipe = true;
 		else
@@ -2793,8 +2810,13 @@ int main( int argc, char** argv )
 		return 0;
 	}
 
+#ifdef __APPLE__
 	CGLContextObj context = createContext();
 	if( context == nullptr )
+#else
+	EglContext context;
+	if( !context.create( requireHardware ) )
+#endif
 	{
 		std::fprintf( stderr, "could not create an OpenGL context\n" );
 		return 1;
@@ -2830,8 +2852,10 @@ int main( int argc, char** argv )
 		if( !rig.init( settings, error ) )
 		{
 			std::fprintf( stderr, "%s\n", error.c_str() );
+#ifdef __APPLE__
 			CGLSetCurrentContext( nullptr );
 			CGLDestroyContext( context );
+#endif
 			return 1;
 		}
 
@@ -2944,7 +2968,9 @@ int main( int argc, char** argv )
 		}
 	}
 
+#ifdef __APPLE__
 	CGLSetCurrentContext( nullptr );
 	CGLDestroyContext( context );
+#endif
 	return result;
 }

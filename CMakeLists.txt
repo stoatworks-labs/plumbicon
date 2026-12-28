@@ -53,6 +53,10 @@ endif()
 
 set(FFGL_BUILD_EXAMPLE_PLUGINS OFF CACHE BOOL "" FORCE)
 add_subdirectory(external/ffgl EXCLUDE_FROM_ALL)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The static SDK is also linked into the shared plugin in the default build.
+    set_target_properties(ffgl-sdk PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # ---------------------------------------------------------------------------
 # Everything the plugin is, as an OBJECT library so both the bundle and the
@@ -143,7 +147,12 @@ plumbicon_add_plugin(Plumbicon source/PluginEntry.cpp
 # come out the same are facts with closed forms, not matters of taste. See
 # tools/pbtest.
 # ---------------------------------------------------------------------------
-if(PLUMBICON_BUILD_TOOLS AND APPLE)
+if(PLUMBICON_BUILD_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
+    find_package(ZLIB REQUIRED)
+    add_executable(pbtest tools/pbtest/main.cpp tools/pbtest/EglContext.cpp)
+    target_link_libraries(pbtest PRIVATE plumbicon_core OpenGL::OpenGL OpenGL::EGL ZLIB::ZLIB)
+elseif(PLUMBICON_BUILD_TOOLS AND APPLE)
     add_executable(pbtest tools/pbtest/main.cpp)
     # zlib ships with the OS, which is why the PNG writer is fifty lines here
     # rather than a vendored dependency.
