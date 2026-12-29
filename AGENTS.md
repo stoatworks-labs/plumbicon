@@ -573,7 +573,12 @@ renderer, GL `4.1 Metal - 90.5`):**
 - **CI has run on GitHub.** `ci.yml` on the macOS runner, which has no GPU:
   the harness falls back to Apple's software renderer, and the five physics
   checks passed there as a gate once the `--capacity` tolerance was fixed
-  (above). The five host checks are not in CI; `verify.sh` runs them. The Windows x64 DLL has been compiled with MSVC by `release.yml`.
+  (above). A second job, `linux`, builds `pbtest` against EGL
+  (`tools/pbtest/EglContext.cpp`) and runs `tools/verify-linux.sh` on Mesa's
+  llvmpipe: every check, the repeat comparisons, `--pipe`, the shader splice
+  and the sweep; it also proves `--require-hardware` refuses llvmpipe. The
+  Linux path was contributed (PR #1, Derek Ferguson), who also ran it on an
+  NVIDIA RTX 4090. The five host checks are not in CI; `verify.sh` runs them. The Windows x64 DLL has been compiled with MSVC by `release.yml`.
 - **The build is universal and exports `plugMain`** — `lipo` reports
   `x86_64 arm64`, `nm -gU` finds `_plugMain`, the plist names a binary that is
   really there with the right identifier, and the ad-hoc codesign the release
@@ -603,7 +608,8 @@ renderer, GL `4.1 Metal - 90.5`):**
   API, on a still test card. Tails and burn on moving video, and the repeat
   guard against Resolume's own draws, have not been watched there; the
   physics was compiled, rendered and measured offline against the real plugin
-  class in a headless CGL context, plus one load through `oxbow`. On Windows,
+  class in a headless CGL context (and, since PR #1, an EGL one on Linux),
+  plus one load through `oxbow`. On Windows,
   In Resolume Arena 7.27.1 on software rendering, v0.1.1 loads, draws and stays up, all 6 presets are listed and recall exactly, and every control the gate probes changes the picture except Recovery, which reads dead there (Burn Recovery is skipped for the same reason). That's the gate's blind spot, as at v0.1.0: it shows the plugin one still picture, and lag only leaves something for Recovery to act on when the picture moves; `tools/sweep.py` proves it live over 40 fields. A CI build of v0.1.0 passed Resolume Arena 7.27.1's gate on llvmpipe on 2026-09-23 (8 of 9 checks; Recovery and Burn Rate read dead on the gate's still picture — see README Status). How the parameters
   *present* — whether six groups and nineteen controls read sensibly in the
   inspector, whether an operator finds `Type` before they find `Sensitivity` —

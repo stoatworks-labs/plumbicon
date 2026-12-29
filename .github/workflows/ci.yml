@@ -1,5 +1,11 @@
 name: ci
 
+# Two jobs. macOS builds the plugin and runs the harness on Apple's software
+# renderer (the runner has no GPU). Linux builds the harness against EGL and
+# runs tools/verify-linux.sh on Mesa's llvmpipe. No Windows job, deliberately:
+# Windows needs GLEW from vcpkg, which is a slow, fragile thing to put in front
+# of every pull request for a compile break that would almost certainly show
+# up on macOS too. The release workflow still builds the Windows DLL.
 on:
   push:
     branches: [main]
@@ -92,5 +98,8 @@ jobs:
       - run: cmake --build build --parallel
       - run: bash tools/verify-linux.sh
       - name: Reject a software device in hardware-only mode
+        # It must fail for the right reason: a crash would also exit non-zero.
         run: |
-          if build/pbtest --lag --require-hardware; then exit 1; fi
+          if build/pbtest --lag --require-hardware 2> err.txt; then exit 1; fi
+          cat err.txt
+          grep -q "No verified hardware EGL device" err.txt

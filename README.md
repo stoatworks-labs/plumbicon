@@ -270,6 +270,7 @@ output is progressive, and interlace *on a display* is left to old-cathode on
 purpose. CI (`ci.yml`, on GitHub's macOS runner) builds the plugin, compiles
 every shader and runs the five physics checks on a GPU-less runner's software
 renderer (the first run there caught a tolerance this Mac's GPU had hidden);
+a second job runs all ten checks on Linux through Mesa's llvmpipe;
 `tools/verify.sh` on a machine with a GPU is the full gate, with all ten checks,
 the three-draw pass and the presets. See
 [AGENTS.md](AGENTS.md) for the full list of what's assumed rather than
@@ -323,21 +324,16 @@ Every check needs a GPU, because the model is a fragment shader.
     python3 tools/sweep.py                  no control is silently dead
     tools/verify.sh                         all of it, plus a real host load
 
-## Licence
+### On Linux
 
-MIT — see [LICENSE](LICENSE).
-
-<!-- attributions:start -->
-This project is built on other people's work — see [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
-<!-- attributions:end -->
-
-## Linux offline rendering
+The harness also builds and runs on Linux, headless, through EGL. The plugin
+itself is not supported there: Resolume has no Linux build.
 
 Use CMake 3.15+, a C++17 compiler, zlib, GLEW 2.2, GLVND and an EGL driver
 with device enumeration, platform device, pbuffers and desktop GL 4.1 core.
-On Ubuntu the development packages are libegl-dev, libopengl-dev,
-libglew-dev and zlib1g-dev. For software CI include libegl-mesa0 and
-libgl1-mesa-dri. The pinned FFGL SDK builds locally. No Resolume installation,
+On Ubuntu the development packages are `libegl-dev`, `libopengl-dev`,
+`libglew-dev` and `zlib1g-dev`. For software CI include `libegl-mesa0` and
+`libgl1-mesa-dri`. The pinned FFGL SDK builds locally. No Resolume installation,
 window system, monitor or virtual display is needed.
 
 ```sh
@@ -350,10 +346,17 @@ bash tools/verify-linux.sh
 ```
 
 Linux tries hardware first and reports vendor, renderer and version on stderr.
-Add --require-hardware to rendering commands to reject software or devices
+Add `--require-hardware` to rendering commands to reject software or devices
 without recognized DRM or CUDA identification. On multi-vendor GLVND
-systems LIBGL_ALWAYS_SOFTWARE=1 affects Mesa only. Select the Mesa vendor
-JSON via __EGL_VENDOR_LIBRARY_FILENAMES as well to isolate llvmpipe.
---list and --card need no GL context. --pipe uses the same RGBA8 format as
-on macOS. Logs use PLUMBICON_LOG_DIR or XDG state under the home directory.
-Linux support here covers the offline harness only.
+systems `LIBGL_ALWAYS_SOFTWARE=1` affects Mesa only. Select the Mesa vendor
+JSON via `__EGL_VENDOR_LIBRARY_FILENAMES` as well to isolate llvmpipe.
+`--list` and `--card` need no GL context. `--pipe` uses the same RGBA8 format as
+on macOS. Logs use `PLUMBICON_LOG_DIR` or XDG state under the home directory.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
+
+<!-- attributions:start -->
+This project is built on other people's work — see [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
+<!-- attributions:end -->

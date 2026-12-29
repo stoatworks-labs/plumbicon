@@ -80,7 +80,8 @@ bool EglContext::create( bool requireHardware )
 				continue;
 			if( makeCurrent( platform( EGL_PLATFORM_DEVICE_EXT, list[ i ], nullptr ) ) )
 			{
-				const std::string renderer( reinterpret_cast< const char* >( glGetString( GL_RENDERER ) ) );
+				const char* rendererName = reinterpret_cast< const char* >( glGetString( GL_RENDERER ) );
+				const std::string renderer( rendererName ? rendererName : "" );
 				std::fprintf( stderr, "OpenGL: %s | %s | %s\n", glGetString( GL_VENDOR ),
 				              renderer.c_str(), glGetString( GL_VERSION ) );
 				if( !requireHardware || ( renderer.find( "llvmpipe" ) == std::string::npos &&
