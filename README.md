@@ -330,3 +330,30 @@ MIT — see [LICENSE](LICENSE).
 <!-- attributions:start -->
 This project is built on other people's work — see [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 <!-- attributions:end -->
+
+## Linux offline rendering
+
+Use CMake 3.15+, a C++17 compiler, zlib, GLEW 2.2, GLVND and an EGL driver
+with device enumeration, platform device, pbuffers and desktop GL 4.1 core.
+On Ubuntu the development packages are libegl-dev, libopengl-dev,
+libglew-dev and zlib1g-dev. For software CI include libegl-mesa0 and
+libgl1-mesa-dri. The pinned FFGL SDK builds locally. No Resolume installation,
+window system, monitor or virtual display is needed.
+
+```sh
+git submodule update --init --recursive
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target pbtest --parallel
+unset DISPLAY WAYLAND_DISPLAY
+build/pbtest --require-hardware --lag
+bash tools/verify-linux.sh
+```
+
+Linux tries hardware first and reports vendor, renderer and version on stderr.
+Add --require-hardware to rendering commands to reject software or devices
+without recognized DRM or CUDA identification. On multi-vendor GLVND
+systems LIBGL_ALWAYS_SOFTWARE=1 affects Mesa only. Select the Mesa vendor
+JSON via __EGL_VENDOR_LIBRARY_FILENAMES as well to isolate llvmpipe.
+--list and --card need no GL context. --pipe uses the same RGBA8 format as
+on macOS. Logs use PLUMBICON_LOG_DIR or XDG state under the home directory.
+Linux support here covers the offline harness only.
